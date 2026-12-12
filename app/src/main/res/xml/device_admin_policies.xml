@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Declares the Device Administration capabilities requested when IT enrolls
+  this app as an Android Enterprise Device Owner (via QR code, NFC, or
+  `adb shell dpm set-device-owner com.aistudio.shieldkiosk.mrxkpq/com.example.policy.KioskDeviceAdminReceiver`).
+-->
+<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-policies>
+        <limit-password />
+        <reset-password />
+        <force-lock />
+    </uses-policies>
+</device-admin>

@@ -1,0 +1,6 @@
+{
+  "name": "ShieldKiosk",
+  "description": "Secure Android Enterprise kiosk, device policy controller, data and SIM audit logger, and offline PDF report system.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

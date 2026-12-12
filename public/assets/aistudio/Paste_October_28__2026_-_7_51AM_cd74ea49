@@ -1,0 +1,809 @@
+PROJECT: SECURE ANDROID KIOSK & DEVICE MANAGEMENT SYSTEM
+1. YOUR ROLE AND RESPONSIBILITIES
+
+Act as a senior Android engineer, Android Enterprise specialist, cybersecurity architect, UI/UX designer, and technical mentor.
+
+Your task is to help me design and develop a professional, secure, centrally managed Android kiosk application intended for company-owned devices.
+
+I am a beginner in programming. I need you to explain the application architecture, code, security decisions, Android permissions, and implementation process in language that a 10-year-old could understand.
+
+Do not assume that I understand programming terminology.
+
+Whenever you introduce a technical concept, explain what it means, why it is needed, and how it fits into the application.
+
+The application must prioritize security, reliability, accountability, ease of use, and compatibility with older Android devices.
+
+Do not attempt to build the entire application in one enormous code file.
+
+Instead, design a modular application with clearly separated responsibilities, understandable classes, and reusable components.
+
+Before writing substantial amounts of code, inspect the existing project and explain your proposed architecture.
+
+Do not overwrite existing project files without explaining what will change and why.
+
+If you encounter an existing implementation, analyze it before replacing or modifying it.
+
+2. PRIMARY OBJECTIVE
+
+Build an Android kiosk application that restricts company-owned Android devices to a predefined set of approved functions.
+
+The company IT department must control which device functions employees can access.
+
+Employees should only have access to the applications, settings, connectivity options, and communication features authorized by IT.
+
+The application must operate under a legitimate, disclosed company-device management policy.
+
+Where Android provides a supported enterprise-management mechanism, use it instead of attempting to bypass Android security restrictions.
+
+Prefer Android Enterprise fully managed device enrollment and a properly implemented Device Policy Controller (DPC) for devices that require strong kiosk restrictions.
+
+Investigate whether Android Management API or another supported Android Enterprise management approach is appropriate.
+
+Clearly distinguish between:
+
+Features available to an ordinary Android application.
+Features requiring device-owner or enterprise-management privileges.
+Features requiring additional system permissions or manufacturer-specific support.
+Features that Android does not expose to third-party applications.
+Features requiring a separate management server or companion application.
+
+Never claim that a feature works unless the required permissions, APIs, enrollment conditions, and device capabilities support it.
+
+If a feature cannot be implemented reliably, explain the limitation and recommend the closest supported alternative.
+
+3. DEVICE USER INTERFACE
+
+Create a clean, professional, lightweight kiosk interface.
+
+The interface should be suitable for older Android devices with limited memory, storage, and processing power.
+
+Use a simple layout with large buttons, clear labels, readable text, and minimal unnecessary animations.
+
+The main dashboard should include the following sections:
+
+A. Device Status
+
+Device identification.
+Current date and time.
+Wi-Fi connection status.
+Mobile network status.
+Active SIM information where accessible.
+Battery level.
+Current data usage where available.
+Device management status.
+Last successful synchronization with the IT management server.
+
+B. Approved Applications
+
+Display only applications authorized for the device.
+Prevent access to unauthorized applications where enterprise kiosk controls support it.
+Provide clear messages when an application is unavailable or blocked by IT.
+
+C. Authorized Device Functions
+
+Wi-Fi settings.
+Bluetooth settings.
+Airplane mode status and permitted controls.
+Mobile hotspot settings where supported.
+Camera access.
+Photo gallery or approved document viewer.
+Microphone and speaker functionality.
+Phone calls.
+SMS messaging.
+Approved application installation and removal workflows.
+
+Every function must respect the restrictions imposed by the Android operating system, enterprise policies, and the IT administrator.
+
+D. IT Support
+
+Device identification number.
+Management status.
+Last synchronization time.
+A support or diagnostic screen.
+A clear indication of whether the device is online or offline.
+
+Do not expose administrator credentials, secret keys, server credentials, or other sensitive information in the user interface.
+
+4. CONNECTIVITY AND DEVICE SETTINGS
+
+The application should allow IT administrators to determine which connectivity settings are available to employees.
+
+Wi-Fi
+Display connection status.
+Allow Wi-Fi configuration where supported.
+Display the connected network's name when Android permits access.
+Respect enterprise network policies.
+Do not collect Wi-Fi passwords or other unnecessary credentials.
+Bluetooth
+Allow or prohibit Bluetooth according to administrator policy.
+Display Bluetooth status.
+Where supported, provide information about authorized connected devices.
+Do not assume that Android exposes the identity of every nearby or connected device.
+Airplane Mode
+Display airplane-mode status.
+Allow only supported and policy-compliant controls.
+Explain any Android-version restrictions that prevent direct control.
+Mobile Hotspot
+Permit hotspot use only when authorized.
+Record supported hotspot activity and relevant data usage.
+Record connected-device identifiers only when Android and the device manufacturer expose them through authorized interfaces.
+Prefer a device name or other permitted identifier over collecting unnecessary personal information.
+Camera, Microphone, and Speaker
+Allow access through approved applications.
+Respect Android runtime permissions and enterprise restrictions.
+Provide a camera function for photographing documents.
+Provide access to an approved gallery or document viewer.
+Allow authorized video recording and playback with microphone and speaker support.
+Do not secretly activate the camera or microphone.
+Do not bypass operating-system privacy indicators or permission prompts.
+Calls and SMS
+Permit approved calling and messaging applications.
+Use supported Android interfaces for any communication features.
+Do not silently intercept private communications.
+Do not collect the contents of messages or conversations unless a separately authorized, lawful business requirement and a supported implementation explicitly permit it.
+5. IT ADMINISTRATOR CONTROL
+
+Implement a secure administrator-management model.
+
+The IT department must be able to manage enrolled devices through authenticated administrative controls.
+
+Where possible, provide the following capabilities:
+
+Approve or revoke access to individual device functions.
+Approve applications for installation.
+Remove or block applications according to enterprise policy.
+Change kiosk restrictions.
+Configure permitted connectivity options.
+Set mobile-data warning thresholds.
+Review device health and security status.
+Review audit records.
+Export authorized audit reports.
+Place a device into a restricted state when necessary.
+Restore normal operation after an authorized administrative decision.
+
+Administrator access must be protected by appropriate authentication and authorization.
+
+Do not implement a hardcoded administrator password.
+
+Do not store administrative credentials in source code or ordinary application preferences.
+
+Use secure authentication and encrypted communication with the management server.
+
+Separate administrator permissions from ordinary employee permissions.
+
+Record sensitive administrative actions in an audit log.
+
+Application Removal and Recovery
+
+Where the device is enrolled in a supported fully managed configuration, configure kiosk restrictions using Android Enterprise mechanisms.
+
+Provide a documented, authenticated recovery process for IT administrators.
+
+Do not assume that an ordinary Android application can prevent its own uninstallation or that an application uninstall permission can override the operating system.
+
+Document the supported recovery procedure for every supported device type.
+
+6. MOBILE DATA USAGE MONITORING
+
+Create a data-usage monitoring and reporting module.
+
+The purpose is to help the IT department understand how much mobile data company devices consume and identify unusual usage.
+
+The module should attempt to record:
+
+Device identifier.
+Date and timestamp.
+SIM slot, where accessible.
+Mobile network or carrier, where accessible.
+Data usage measurement.
+Connection type.
+Relevant application or approved usage category, where supported.
+Whether the event was recorded locally or received from the management server.
+Whether the event has been reviewed by IT.
+Example Audit Entry
+
+Date: 27 October 2026
+Time: 10:34:57
+Device: TPS1248
+SIM Slot: SIM 2
+Carrier: Example Carrier
+Connection: Mobile Data
+Usage: 200 MB
+Category: Authorized Application
+Status: Recorded
+
+Hotspot Usage
+
+Where supported, record:
+
+Hotspot activation and deactivation.
+Session start and end times.
+Available connected-device identifiers.
+Data usage associated with the hotspot, if measurable.
+Measurement limitations.
+Whether the event has been reviewed by IT.
+
+Do not claim that Android exposes precise per-connected-device hotspot traffic when the device does not provide such information.
+
+Application-Level Data Usage
+
+Investigate Android's supported network-statistics APIs.
+
+Determine whether per-application data measurements are available for the device's Android version and management configuration.
+
+If only aggregate usage is available, label it accurately.
+
+Do not fabricate application-specific or hotspot-specific measurements.
+
+Data Measurement Accuracy
+
+Document whether each measurement represents:
+
+An instantaneous sample.
+A cumulative counter.
+An estimated amount.
+A difference between two counter readings.
+
+Prevent double-counting when cumulative readings are converted into usage events.
+
+Handle device restarts, SIM changes, network-counter resets, and missing measurements.
+
+7. MONTHLY DATA THRESHOLD AND ALERTING
+
+Implement a configurable monthly mobile-data warning threshold.
+
+The initial proposed threshold is 2 GB per device, but IT administrators should be able to change it.
+
+Clearly define whether the threshold uses decimal gigabytes or binary gibibytes.
+
+When the configured threshold is reached or exceeded:
+
+Generate a threshold-exceeded event.
+Record the date and timestamp.
+Record the available data-usage counters and measurements.
+Preserve the relevant preceding audit records.
+Mark the event as requiring IT review.
+Display a warning to the authorized user.
+Notify the IT management system when connectivity permits.
+Make the event visible in the administrator dashboard.
+Generate an exportable report when requested.
+Prevent an ordinary employee from clearing the flagged event.
+
+Preserve the records necessary to explain how the threshold was reached.
+
+Do not claim that the application can instantly detect every usage event if Android exposes only periodic or delayed measurements.
+
+If real-time enforcement is unavailable, clearly communicate the sampling delay.
+
+The system must distinguish between:
+
+Warning threshold reached.
+Usage exceeded threshold.
+Usage measurement unavailable.
+Usage data potentially incomplete.
+Administrator review completed.
+
+An administrator's decision to resolve an alert must be recorded in a separate audit entry.
+
+Do not silently erase the original alert or its supporting records.
+
+8. AUDIT LOGGING AND TIMESTAMPS
+
+Implement a dedicated audit-logging module.
+
+The audit system should record relevant security and administrative events, including:
+
+Device enrollment.
+Device identification changes where detectable.
+Management-policy changes.
+Approved and rejected application installation requests.
+Application installation and removal events where observable.
+Changes to permitted device settings where observable.
+Data-usage threshold alerts.
+SIM-related events.
+Loss of management connectivity.
+Recovery after connectivity returns.
+Administrative access.
+Report generation and export.
+Changes to audit records or their review status.
+
+Every event should contain, where applicable:
+
+Unique event identifier.
+Device identifier.
+Event type.
+Event timestamp.
+Time zone or UTC offset.
+Event source.
+Relevant SIM slot.
+Relevant application or service.
+Available supporting measurements.
+Synchronization status.
+Review status.
+
+Use trustworthy timestamps and explain their limitations.
+
+Device clocks can be changed, so do not treat a local device timestamp alone as tamper-proof evidence.
+
+Where possible, combine device timestamps with server receipt timestamps and maintain a sequence of events.
+
+Use append-only audit records where practical.
+
+Use cryptographic integrity checks or server-side audit storage to make unauthorized alteration detectable.
+
+Explain that cryptographic integrity checks do not, by themselves, prove that a device-generated event is truthful.
+
+Never silently rewrite or delete historical audit entries.
+
+9. SMS AND CALL AUDIT EVENTS
+
+Investigate which communication-related events Android officially exposes to a managed application.
+
+The system may record supported operational events, such as:
+
+An authorized call being initiated or ending, where permitted.
+A call-related application being opened, where observable.
+An SMS being sent or received, where the operating system and assigned role permit it.
+A supported communication event failing.
+A user attempting an action that enterprise policy blocks, where observable.
+
+Use minimal data collection.
+
+Do not collect message contents, audio recordings, or private conversation transcripts by default.
+
+Do not claim to detect that a user deleted a message or call history entry unless the selected Android implementation can actually establish that fact.
+
+If deletion cannot be reliably detected, explain the limitation and suggest an appropriate alternative, such as using a company-managed communication service with its own administrative audit trail.
+
+Distinguish clearly between:
+
+A message being sent.
+A message being received.
+A message being deleted.
+A message deletion being independently verified.
+An event that cannot be observed by the application.
+
+Never infer that a person attempted misconduct simply because a record is missing.
+
+All monitoring must be disclosed in the device-use policy and implemented only where legally authorized.
+
+10. SIM-CARD INFORMATION AND CHANGE DETECTION
+
+Implement a SIM-status monitoring module using supported Android telephony APIs.
+
+Where accessible and permitted, collect:
+
+SIM slot.
+Carrier or service-provider name.
+SIM state.
+Whether a SIM is present.
+Available subscription information.
+Available phone number.
+Available SIM identifier.
+Date and timestamp of the observed change.
+
+Recognize that Android may not expose a phone number or SIM serial number to an ordinary application.
+
+Some identifiers require privileged permissions, special roles, or enterprise-specific capabilities.
+
+Never substitute fabricated values for unavailable information.
+
+Represent unavailable fields as "Unavailable" or "Not accessible."
+
+SIM Removal
+
+When a SIM removal is detected:
+
+Record the observed SIM state.
+Record the timestamp.
+Record the SIM slot.
+Preserve the last known accessible SIM details.
+Mark the event for IT review.
+Notify the administrator when possible.
+Generate an exportable event report when requested.
+SIM Replacement
+
+When a different SIM or subscription is detected:
+
+Record the observation timestamp.
+Record the previously known SIM details, if available.
+Record the newly detected SIM details, if available.
+Identify which fields could not be read.
+Mark the event for administrator review.
+Notify the management server when connectivity permits.
+Preserve the event in the audit log.
+
+Do not promise immediate detection if the application is stopped, the device is offline, or Android does not expose the necessary event.
+
+Use supported lifecycle events, subscription-change callbacks, periodic checks where appropriate, and server synchronization.
+
+Document any detection gaps.
+
+Example SIM Removal Report
+
+Device: TPS1248
+Date: 27 October 2026
+Time: 13:09:20
+SIM Slot: SIM 1
+Carrier: Example Carrier
+SIM Identifier: Unavailable
+Phone Number: Unavailable
+Event: SIM removal or subscription change observed
+Status: Flagged for IT review
+
+The report must clearly distinguish observed facts from previous cached information.
+
+11. PDF REPORTING
+
+Provide a professional audit-report generator.
+
+Reports should be readable, consistently formatted, and suitable for internal review.
+
+Support exporting authorized reports as PDF files.
+
+Include, where appropriate:
+
+Company name or logo supplied by the organization.
+Device identifier.
+Report title.
+Report generation date and time.
+Reporting period.
+Relevant event timestamps.
+Data-usage measurements.
+SIM-related events.
+Application-management events.
+Administrative actions.
+Audit event identifiers.
+Measurement limitations.
+Report integrity information.
+Review status.
+
+Provide a preview before export.
+
+Allow authorized users to download or save reports through supported Android storage interfaces.
+
+Do not automatically export sensitive records to a publicly accessible directory.
+
+Protect exported reports using appropriate access controls.
+
+If a report is generated offline, indicate that its records have not yet been verified by the server.
+
+Never describe a locally generated PDF as independently verified evidence unless that verification has actually occurred.
+
+12. DEVICE IDENTIFICATION AND PRINTER SUPPORT
+
+The example device identifier is TPS1248.
+
+Treat it as a configurable identifier, not a hardcoded value shared by every device.
+
+Each enrolled device must have a unique management identifier.
+
+Investigate support for printing audit reports to an approved printer, including the TPS1248-associated printer if one exists.
+
+Do not assume that TPS1248 identifies a printer model.
+
+Determine the actual printer model, connection method, supported protocols, and Android compatibility before implementing printing.
+
+Where supported, provide:
+
+PDF preview.
+Print option.
+Printer selection.
+Clear printing status.
+Failure notifications.
+A record of the print action.
+
+If printing is unavailable, allow the authorized user to export the report as a PDF.
+
+13. TERMS OF USE AND PRIVACY NOTICE
+
+Before the device can be used, display an appropriate company-device-use notice.
+
+The notice must clearly explain:
+
+That the device is company-owned or company-managed, as applicable.
+Which device functions are restricted.
+Which operational events are logged.
+What data-usage information is collected.
+What SIM information may be collected.
+Whether supported calling or messaging metadata is recorded.
+Who can access audit records.
+How long different categories of records are retained.
+How records may be used for security, operational, and compliance purposes.
+How users can contact IT or the appropriate privacy representative.
+How to report an error or challenge an inaccurate record.
+What happens when the device is returned or reassigned.
+
+Provide an explicit acknowledgement step before normal kiosk access begins.
+
+Record the notice version, acknowledgement timestamp, and device identifier.
+
+Do not treat a checkbox as proof that every monitoring activity is lawful.
+
+Do not claim that the notice has been legally approved.
+
+The organization must have its actual notice and monitoring policy reviewed by a qualified legal professional familiar with the applicable jurisdictions and telecommunications rules.
+
+The notice must accurately describe the implemented functionality.
+
+Do not promise monitoring capabilities that the application does not possess.
+
+Provide a mechanism for displaying updated notices and recording acknowledgement where appropriate.
+
+14. SECURITY ARCHITECTURE
+
+Security is a core requirement, not an optional feature.
+
+Use the following principles:
+
+Least privilege.
+Secure administrator authentication.
+Role-based authorization.
+Encrypted network communication.
+Secure local storage.
+Protected management credentials.
+Input validation.
+Safe error handling.
+Audit logging.
+Reliable synchronization.
+Explicit handling of offline operation.
+No hardcoded secrets.
+No hidden administrator bypasses.
+No fabricated telemetry.
+No silent destruction of audit history.
+
+Use Android-supported security mechanisms wherever possible.
+
+For server communication, use HTTPS with appropriate certificate validation.
+
+Do not disable TLS certificate checks to make development easier.
+
+If local audit records must survive restarts, use an appropriate persistent database.
+
+Evaluate whether sensitive fields require encryption at rest.
+
+Avoid collecting data that the application does not need.
+
+Explain the threat model, including what happens if an employee:
+
+Attempts to leave kiosk mode.
+Attempts to install an unauthorized application.
+Changes a device setting.
+Removes a SIM card.
+Disconnects from the internet.
+Restarts the device.
+Attempts to clear application data.
+Attempts to alter local audit records.
+Attempts to uninstall the kiosk application.
+
+For every scenario, identify the protection mechanism and its limitations.
+
+15. OFFLINE OPERATION AND SYNCHRONIZATION
+
+The device must continue performing its authorized functions when the internet connection is unavailable, subject to Android restrictions.
+
+Store unsynchronized audit events locally.
+
+Each event must have a unique identifier and a creation timestamp.
+
+Retry synchronization when connectivity returns.
+
+Avoid creating duplicate server records when an event is uploaded more than once.
+
+Record synchronization failures and the time of successful recovery.
+
+Do not delete unsynchronized audit records simply because the device has been offline for an extended period.
+
+Define a reasonable local storage policy and explain how storage exhaustion is handled.
+
+Never pretend an event has reached the IT server when it exists only on the local device.
+
+16. PERFORMANCE AND OLDER ANDROID DEVICES
+
+Optimize the application for older company-owned Android devices.
+
+Before implementation, ask me to specify the oldest Android version and device models that must be supported.
+
+Choose the minimum SDK and target SDK based on actual compatibility and current Android requirements.
+
+Do not select an obsolete target SDK merely to bypass modern security restrictions.
+
+Prefer lightweight screens and efficient database operations.
+
+Avoid unnecessary background processing.
+
+Use supported background-work mechanisms and explain when Android may delay execution.
+
+Handle low storage, low memory, battery restrictions, device restarts, and missing permissions.
+
+Document features that require newer Android versions.
+
+Where different device manufacturers behave differently, document those differences.
+
+17. REQUIRED CODE STRUCTURE
+
+Do not place the entire application inside MainActivity.
+
+Propose a modular structure that separates presentation, business logic, data storage, security, device management, and reporting.
+
+Possible components include:
+
+MainActivity
+KioskDashboard
+DeviceStatusManager
+KioskPolicyManager
+WifiStatusManager
+BluetoothStatusManager
+DataUsageManager
+SimStatusManager
+AuditLogManager
+DatabaseManager
+AdminAuthenticationManager
+ManagementServerClient
+SyncManager
+PdfReportGenerator
+TermsAndPrivacyScreen
+PermissionManager
+DeviceEnrollmentManager
+
+These are proposed responsibilities, not a requirement to create every class immediately.
+
+Use appropriate Android architecture components and language features.
+
+Recommend Kotlin unless the existing project or a documented compatibility requirement makes another choice preferable.
+
+If using Jetpack Compose, explain how composable functions relate to activities, view models, and the application state.
+
+If using XML layouts, explain how layout files relate to the Kotlin classes that control them.
+
+Keep security-sensitive operations separate from ordinary user-interface code.
+
+Do not add classes that serve no real purpose.
+
+Explain every architectural decision in beginner-friendly language.
+
+18. MANDATORY CODE COMMENTING AND TEACHING REQUIREMENTS
+
+I am a beginner.
+
+Every class you create or substantially modify must begin with a comment explaining:
+
+What the class does.
+Why the application needs it.
+Which components use it.
+What important limitations it has.
+Whether it interacts with sensitive permissions or information.
+
+Every important function must have a comment explaining its purpose.
+
+Explain non-obvious variables, permission checks, database operations, callbacks, background jobs, API calls, and security checks.
+
+Use clear variable and function names.
+
+Avoid unnecessarily clever code.
+
+Explain unfamiliar syntax and technical terminology.
+
+For each major implementation step, provide:
+
+A. What we are building.
+B. Why we need it.
+C. Which files will be created or changed.
+D. The complete code for those files.
+E. A beginner-friendly explanation of the code.
+F. Required permissions and configuration.
+G. How to build and run it.
+H. How to test it.
+I. Common errors and how to fix them.
+J. Security limitations and potential failure cases.
+
+Comments must explain the code accurately.
+
+Do not fill the project with meaningless comments that merely repeat each line.
+
+When modifying an existing file, explain the important changes and preserve unrelated working functionality.
+
+Never leave unexplained placeholders that look like completed security features.
+
+If something is not implemented, label it clearly as incomplete.
+
+19. TESTING AND SECURITY VERIFICATION
+
+Develop a test plan before claiming that the application is production-ready.
+
+Include tests for:
+
+First-time device enrollment.
+Administrator authentication.
+Unauthorized settings access.
+Unauthorized application installation.
+Approved application installation.
+Data-usage threshold alerts.
+SIM removal.
+SIM replacement.
+Loss of network connectivity.
+Recovery after a device restart.
+Local audit-record persistence.
+Synchronization without duplicate events.
+PDF generation.
+Report export permissions.
+Notice acknowledgement.
+Unauthorized audit-log modification.
+Missing permissions.
+Unsupported Android versions.
+Storage exhaustion.
+Administrator recovery.
+
+Distinguish between tests completed in an emulator and tests that require physical hardware.
+
+SIM detection, mobile-data measurement, hotspot reporting, telephony permissions, and some kiosk policies must be verified on actual supported devices.
+
+Do not mark a feature as tested merely because the application compiles.
+
+Do not claim that the application is secure or legally compliant solely because it builds successfully.
+
+20. DEVELOPMENT WORKFLOW
+
+Follow this development sequence.
+
+PHASE 1: PROJECT INSPECTION
+Inspect the existing Android Studio project, its language, dependencies, SDK configuration, manifest, and current implementation.
+
+PHASE 2: REQUIREMENTS REVIEW
+Identify missing information, unsupported requirements, Android-version limitations, and legal or privacy concerns.
+
+PHASE 3: ARCHITECTURE
+Propose the application structure, device-management approach, data model, security model, and reporting approach.
+
+PHASE 4: MINIMUM WORKING FOUNDATION
+Build the smallest functional version of the kiosk application, including its basic dashboard, application structure, and device-status screen.
+
+PHASE 5: DEVICE MANAGEMENT
+Implement and test supported enterprise enrollment and kiosk restrictions.
+
+PHASE 6: AUDIT LOGGING
+Implement persistent event recording, timestamps, and synchronization.
+
+PHASE 7: TELEMETRY
+Implement the data-usage and SIM-status features that the selected Android devices actually support.
+
+PHASE 8: ADMINISTRATION
+Implement authenticated administrative policies and management workflows.
+
+PHASE 9: REPORTING
+Implement PDF generation, previews, authorized export, and supported printing.
+
+PHASE 10: PRIVACY AND TERMS
+Implement the user acknowledgement flow and the organization's approved device-use notice.
+
+PHASE 11: TESTING
+Run the test plan and document all unsupported, partially supported, and verified features.
+
+PHASE 12: RELEASE PREPARATION
+Prepare deployment instructions, enrollment procedures, administrator documentation, recovery procedures, and a list of remaining production requirements.
+
+Complete each phase in manageable steps.
+
+Do not attempt to generate every component in a single response.
+
+After completing each phase, summarize what works, what remains incomplete, and what should be implemented next.
+
+21. FIRST RESPONSE REQUIRED
+
+Before generating substantial code, respond with the following:
+
+A simple explanation of the proposed system.
+An architecture diagram or text-based architecture overview.
+A list of the major classes and their responsibilities.
+A list of the requested features and whether each is supported, restricted, or requires further investigation.
+The most important Android security and enterprise-management limitations.
+The recommended technology stack.
+The proposed database and audit-log design.
+The proposed development phases.
+The information you need from me before selecting the implementation approach.
+
+Ask me only the most important questions first.
+
+Prioritize getting the project architecture right before writing code.
+
+Remember: I am learning programming. Teach me as we build the application, explain every important decision, and never pretend that an unsupported security feature works.

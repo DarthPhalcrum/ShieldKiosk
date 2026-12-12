@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer crisp white enterprise shield silhouette centered inside 66dp safe zone -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,24 L78,34 L78,52 C78,68.5 67.8,81.4 54,86 C40.2,81.4 30,68.5 30,52 L30,34 Z" />
+    <!-- Inner cobalt keyhole & lock body representing Kiosk Lock & Audit Integrity -->
+    <path
+        android:fillColor="#1D4ED8"
+        android:pathData="M48,49 L48,45 C48,41.7 50.7,39 54,39 C57.3,39 60,41.7 60,45 L60,49 L62,49 C63.7,49 65,50.3 65,52 L65,64 C65,65.7 63.7,67 62,67 L46,67 C44.3,67 43,65.7 43,64 L43,52 C43,50.3 44.3,49 46,49 Z M51,49 L57,49 L57,45 C57,43.3 55.7,42 54,42 C52.3,42 51,43.3 51,45 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,55 C52.6,55 51.5,56.1 51.5,57.5 C51.5,58.4 52.0,59.2 52.8,59.6 L52.2,63 L55.8,63 L55.2,59.6 C56.0,59.2 56.5,58.4 56.5,57.5 C56.5,56.1 55.4,55 54,55 Z" />
+</vector>

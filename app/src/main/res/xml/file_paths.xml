@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Restricts FileProvider sharing strictly to private internal app directories
+  for authorized document camera captures and exported audit PDFs. Never exposes
+  public shared storage automatically.
+-->
+<paths>
+    <files-path
+        name="kiosk_documents"
+        path="kiosk_documents/" />
+    <cache-path
+        name="audit_reports"
+        path="audit_reports/" />
+</paths>

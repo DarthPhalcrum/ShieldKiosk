@@ -1,0 +1,65 @@
+<resources>
+    <string name="app_name">ShieldKiosk</string>
+
+    <!-- Enrollment & Terms (concise labels so every text box fits cleanly) -->
+    <string name="enrollment_title">IT Device Setup</string>
+    <string name="enrollment_subtitle">Set the device ID and create your encrypted IT Admin passphrase before employee use.</string>
+    <string name="label_device_id">Device ID</string>
+    <string name="label_org_name">Company Name</string>
+    <string name="label_admin_passphrase">Admin Passphrase (6+ chars)</string>
+    <string name="label_confirm_passphrase">Confirm Passphrase</string>
+    <string name="btn_complete_enrollment">Enroll &amp; Create Recovery Key</string>
+
+    <string name="terms_title">Device-Use &amp; Privacy Notice</string>
+    <string name="terms_acknowledge_checkbox">I understand and acknowledge this Company Device-Use &amp; Privacy Notice.</string>
+    <string name="btn_accept_terms">Acknowledge &amp; Enter Kiosk</string>
+
+    <!-- Dashboard Color-Coded Sections -->
+    <string name="section_device_status">Device Status</string>
+    <string name="section_daily_utilities">Daily Utilities</string>
+    <string name="section_device_functions">Device Functions</string>
+    <string name="section_approved_apps">Approved Apps</string>
+    <string name="section_it_support">IT Support &amp; Admin</string>
+
+    <!-- Admin & Reporting -->
+    <string name="btn_admin_console">IT Admin</string>
+    <string name="btn_diagnostics">Diagnostics</string>
+    <string name="admin_auth_title">IT Admin Login</string>
+    <string name="btn_unlock_admin">Unlock</string>
+    <string name="btn_generate_pdf">Preview &amp; Export PDF</string>
+    <string name="btn_print_network">Wi-Fi Printer</string>
+    <string name="btn_save_pdf">Save PDF</string>
+
+    <!-- Version 2 Security, Theme, Comms & Retirement Labels -->
+    <string name="theme_mode_dark">Dark (Default)</string>
+    <string name="theme_mode_light">Light</string>
+    <string name="theme_mode_system">System</string>
+    <string name="comm_pad_title_call">Managed Call Pad</string>
+    <string name="comm_pad_title_sms">Managed SMS Pad</string>
+    <string name="admin_change_password_title">Change IT Admin Passphrase</string>
+    <string name="admin_maintenance_title">Temporary Maintenance Mode</string>
+    <string name="admin_retire_device_title">Permanent Device Retirement</string>
+
+    <!-- SIM Monitoring, Security Hold, Data Attribution & Diagnostic Report Labels -->
+    <string name="security_hold_title">DEVICE SECURITY HOLD</string>
+    <string name="security_hold_restricted_sub">Device access has been restricted pending IT review.</string>
+    <string name="security_hold_contact_it">Please contact your IT administrator.</string>
+    <string name="btn_generate_device_report">GENERATE DEVICE REPORT</string>
+    <string name="btn_export_csv">Export CSV</string>
+    <string name="btn_share_report">Share Report</string>
+
+    <!-- Communications Hub & Contact Directory Labels -->
+    <string name="section_communications">Communications</string>
+    <string name="comm_hub_title">Company Communications Hub</string>
+    <string name="comm_hub_subtitle">Controlled calling, SMS messaging, and IT-managed company directory.</string>
+    <string name="tab_company_contacts">Company Contacts</string>
+    <string name="tab_make_call">Make a Call</string>
+    <string name="tab_send_sms">Send an SMS</string>
+    <string name="btn_call">CALL</string>
+    <string name="btn_sms">SMS</string>
+    <string name="btn_send_sms">SEND SMS</string>
+    <string name="label_destination_number">Destination Telephone Number</string>
+    <string name="label_message_body">Message</string>
+    <string name="admin_tab_comms">Comms &amp; Contacts</string>
+    <string name="it_registered_sim_label">IT-REGISTERED SIM TELEPHONE NUMBER</string>
+</resources>
