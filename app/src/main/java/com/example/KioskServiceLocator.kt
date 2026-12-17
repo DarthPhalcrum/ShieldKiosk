@@ -13,6 +13,7 @@ import com.example.security.AdminAuthenticationManager
 import com.example.security.CrashRecoveryManager
 import com.example.security.SecurityHoldManager
 import com.example.sync.OfflineSyncEngine
+import com.example.telemetry.AppCacheMaintenanceManager
 import com.example.telemetry.AppDataUsageManager
 import com.example.telemetry.CommunicationAuditManager
 import com.example.telemetry.DataUsageManager
@@ -67,6 +68,12 @@ class KioskServiceLocator(context: Context) {
         context = appContext,
         dao = dao,
         auditLogManager = auditLogManager
+    )
+    val appCacheMaintenanceManager = AppCacheMaintenanceManager(
+        context = appContext,
+        dao = dao,
+        auditLogManager = auditLogManager,
+        policyManager = policyManager
     )
     val simStatusManager = SimStatusManager(
         context = appContext,

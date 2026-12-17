@@ -86,6 +86,12 @@
             <action android:name="android.settings.APPLICATION_DETAILS_SETTINGS" />
             <data android:scheme="package" />
         </intent>
+        <intent>
+            <action android:name="android.os.storage.action.CLEAR_APP_CACHE" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.INTERNAL_STORAGE_SETTINGS" />
+        </intent>
     </queries>
 
     <!--

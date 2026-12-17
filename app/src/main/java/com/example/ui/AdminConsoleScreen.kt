@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -76,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import android.net.Uri
 import com.example.R
+import com.example.data.AppCacheClearEventEntity
 import com.example.data.AuditEventEntity
 import com.example.data.CommunicationAuditEntity
 import com.example.data.CompanyContactEntity
@@ -87,6 +89,7 @@ import com.example.data.SecurityAlertEntity
 import com.example.data.SimEventHistoryEntity
 import com.example.data.SimStateSnapshotEntity
 import com.example.policy.KioskPolicyManager
+import com.example.reporting.PdfReportGenerator
 import com.example.telemetry.AppDataUsageManager
 import com.example.telemetry.DataUsageManager
 import com.example.ui.theme.LocalKioskRoleColors
@@ -141,7 +144,11 @@ fun AdminConsoleScreen(
     onToggleContactActive: (Long, Boolean) -> Unit = { _, _ -> },
     onDeleteContact: (Long) -> Unit = {},
     onRegisterItSimNumber: (Int, String, String, String) -> Unit = { _, _, _, _ -> },
-    onRegisterOrReplaceSim: (Int, String, String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onRegisterOrReplaceSim: (Int, String, String, String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    appCacheClearEvents: List<AppCacheClearEventEntity> = emptyList(),
+    onClearApprovedAppCache: (Activity?, KioskPolicyManager.InstalledAppItem) -> Unit = { _, _ -> },
+    onClearSelfCache: () -> Unit = {},
+    onOpenSystemCacheOptimization: (Activity?) -> Unit = {},
     onUpdateDeviceIdentifiers: (String, String) -> Unit = { _, _ -> },
     onToggleAllowManualNumbers: (Boolean) -> Unit = {},
     onUpdateSecurityHoldPolicy: (Boolean, Boolean, Boolean, Boolean, Boolean, String) -> Unit = { _, _, _, _, _, _ -> },
@@ -345,7 +352,11 @@ fun AdminConsoleScreen(
                         installedApps = uiState.installedApps,
                         posReadiness = uiState.posReadiness,
                         allowInstallWorkflows = config.allowAppInstallWorkflows,
+                        cacheClearEvents = appCacheClearEvents,
                         onToggleApp = onTogglePackageApproval,
+                        onClearApprovedAppCache = { app -> onClearApprovedAppCache(activity, app) },
+                        onClearSelfCache = onClearSelfCache,
+                        onOpenSystemCacheOptimization = { onOpenSystemCacheOptimization(activity) },
                         onToggleInstallWorkflows = { allow ->
                             onUpdatePolicy(
                                 config.copy(allowAppInstallWorkflows = allow),
@@ -894,7 +905,11 @@ private fun AdminAppsAllowlistTab(
     installedApps: List<KioskPolicyManager.InstalledAppItem>,
     posReadiness: KioskPolicyManager.PosLockdownReadiness,
     allowInstallWorkflows: Boolean,
+    cacheClearEvents: List<AppCacheClearEventEntity> = emptyList(),
     onToggleApp: (String, String, Boolean) -> Unit,
+    onClearApprovedAppCache: (KioskPolicyManager.InstalledAppItem) -> Unit = {},
+    onClearSelfCache: () -> Unit = {},
+    onOpenSystemCacheOptimization: () -> Unit = {},
     onToggleInstallWorkflows: (Boolean) -> Unit
 ) {
     val roles = LocalKioskRoleColors.current
@@ -905,6 +920,9 @@ private fun AdminAppsAllowlistTab(
             app.label.lowercase().contains(q) ||
             app.packageName.lowercase().contains(q)
     }
+    val latestCacheByPkg = cacheClearEvents
+        .groupBy { it.packageName }
+        .mapValues { (_, list) -> list.maxByOrNull { it.completedAtMs.coerceAtLeast(it.initiatedAtMs) } }
 
     LazyColumn(
         modifier = Modifier
@@ -923,15 +941,40 @@ private fun AdminAppsAllowlistTab(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Approved Apps & LockTask Compatibility",
+                        text = "Approved Apps, Cache Optimization & LockTask",
                         style = MaterialTheme.typography.titleLarge,
                         color = roles.adminAccent
                     )
                     Text(
-                        text = "Approve installed business and utility apps (e.g., Smart Park, Google Photos, Google Chat, Messages, Phone, Calculator) by their actual installed package identifier. When POS Shield Layer 3 Lock Task is ON, compatible approved packages are automatically added to DevicePolicyManager.setLockTaskPackages().",
+                        text = "Approve installed business and utility apps by their actual installed package identifier, and optimize memory by clearing cache with full UTC/local timestamp logging. Approved apps can also have cache cleared directly from the Kiosk Dashboard without IT login.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onClearSelfCache,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_clear_self_cache_btn")
+                        ) {
+                            Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Clear Kiosk Cache", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenSystemCacheOptimization,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_open_system_cache_btn")
+                        ) {
+                            Text("OS Storage Cache", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
@@ -951,52 +994,115 @@ private fun AdminAppsAllowlistTab(
             }
         }
 
+        if (cacheClearEvents.isNotEmpty()) {
+            item(key = "cache_clear_history_card") {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, roles.adminBorder, MaterialTheme.shapes.medium)
+                        .testTag("admin_cache_history_card"),
+                    colors = CardDefaults.cardColors(containerColor = roles.adminContainer)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Timestamped Cache Optimization History (${cacheClearEvents.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = roles.adminOnContainer
+                        )
+                        cacheClearEvents.take(8).forEach { ev ->
+                            val ts = if (ev.completedAtMs > 0L) ev.completedAtMs else ev.initiatedAtMs
+                            val deltaLabel = if (ev.bytesFreed > 0L) {
+                                " • Freed ${DataUsageManager.formatDecimalBytes(ev.bytesFreed)}"
+                            } else {
+                                ""
+                            }
+                            Text(
+                                text = "• [${PdfReportGenerator.formatFullTimestamp(ts)}] ${ev.appDisplayName} (${ev.verificationStatus}$deltaLabel) — by ${ev.actorIdentity}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = roles.adminOnContainer
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         items(filteredApps, key = { it.packageName }) { app ->
+            val lastClear = latestCacheByPkg[app.packageName]
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(text = app.label, style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            text = app.packageName,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(text = app.label, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = app.packageName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val warning = app.lockTaskCompatibilityWarning
+                            if (warning != null) {
+                                Text(
+                                    text = "WARNING: $warning",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StatusWarningAmber,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.testTag("app_compat_warning_${app.packageName}")
+                                )
+                            } else {
+                                Text(
+                                    text = "Installed & LockTask Compatible",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StatusVerifiedGreen
+                                )
+                            }
+                            if (lastClear != null) {
+                                val ts = if (lastClear.completedAtMs > 0L) lastClear.completedAtMs else lastClear.initiatedAtMs
+                                Text(
+                                    text = "Last Cache Clear: ${PdfReportGenerator.formatFullTimestamp(ts)} (${lastClear.verificationStatus})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = app.isApprovedByIt,
+                            onCheckedChange = { approve ->
+                                onToggleApp(app.packageName, app.label, approve)
+                            },
+                            modifier = Modifier.testTag("toggle_pkg_${app.packageName}")
                         )
-                        val warning = app.lockTaskCompatibilityWarning
-                        if (warning != null) {
-                            Text(
-                                text = "WARNING: $warning",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = StatusWarningAmber,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.testTag("app_compat_warning_${app.packageName}")
-                            )
-                        } else {
-                            Text(
-                                text = "Installed & LockTask Compatible",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = StatusVerifiedGreen
-                            )
+                    }
+                    if (app.isApprovedByIt) {
+                        OutlinedButton(
+                            onClick = { onClearApprovedAppCache(app) },
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .testTag("admin_clear_cache_${app.packageName}")
+                        ) {
+                            Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Clear App Cache (Timestamped)", style = MaterialTheme.typography.labelMedium)
                         }
                     }
-                    Switch(
-                        checked = app.isApprovedByIt,
-                        onCheckedChange = { approve ->
-                            onToggleApp(app.packageName, app.label, approve)
-                        },
-                        modifier = Modifier.testTag("toggle_pkg_${app.packageName}")
-                    )
                 }
             }
         }

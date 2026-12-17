@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DataUsage
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -109,9 +111,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.AppCacheClearEventEntity
 import com.example.data.PolicyConfigEntity
 import com.example.data.SecurityAlertEntity
 import com.example.policy.KioskPolicyManager
+import com.example.reporting.PdfReportGenerator
 import com.example.sync.OfflineSyncEngine
 import com.example.telemetry.CommunicationAuditManager
 import com.example.telemetry.DataUsageManager
@@ -162,6 +166,8 @@ fun KioskDashboardScreen(
     onRefreshTelemetry: () -> Unit,
     onLaunchApprovedApp: (Activity?, KioskPolicyManager.InstalledAppItem) -> Unit,
     onOpenApprovedAppInfo: (Activity?, KioskPolicyManager.InstalledAppItem) -> Unit = { _, _ -> },
+    appCacheClearEvents: List<AppCacheClearEventEntity> = emptyList(),
+    onClearApprovedAppCache: (Activity?, KioskPolicyManager.InstalledAppItem) -> Unit = onOpenApprovedAppInfo,
     onInitiateManagedComm: (rawNumber: String, commType: String) -> Unit,
     onOpenCommunicationsHub: (initialTab: Int) -> Unit = {},
     onExecuteOrBlockFunction: (String, Boolean, Boolean, () -> Unit) -> Unit,
@@ -206,7 +212,7 @@ fun KioskDashboardScreen(
     }
 
     val telemetry = uiState.liveTelemetry
-    val primarySim = uiState.liveSimSlots.firstOrNull()
+    val primarySim = uiState.liveSimSlots.firstOrNull { it.isSimPresent } ?: uiState.liveSimSlots.firstOrNull()
     val dataEval = uiState.dataEvaluation
     val posReadiness = uiState.posReadiness
 
@@ -674,7 +680,9 @@ fun KioskDashboardScreen(
 
                             if (appCategories.size > 2) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     appCategories.forEach { cat ->
@@ -688,11 +696,17 @@ fun KioskDashboardScreen(
                                 }
                             }
 
+                            val latestCacheClearByPkg = remember(appCacheClearEvents) {
+                                appCacheClearEvents.groupBy { it.packageName }
+                                    .mapValues { (_, list) -> list.maxByOrNull { it.completedAtMs.coerceAtLeast(it.initiatedAtMs) } }
+                            }
                             displayedApprovedApps.forEach { appItem ->
                                 RichApprovedAppCard(
                                     appItem = appItem,
+                                    lastCacheClearEvent = latestCacheClearByPkg[appItem.packageName],
                                     onLaunch = { onLaunchApprovedApp(activity, appItem) },
-                                    onOpenAppInfo = { onOpenApprovedAppInfo(activity, appItem) }
+                                    onOpenAppInfo = { onOpenApprovedAppInfo(activity, appItem) },
+                                    onClearCache = { onClearApprovedAppCache(activity, appItem) }
                                 )
                             }
                         }
@@ -1596,12 +1610,21 @@ private fun EmployeeDeviceIdentityCard(
 @Composable
 private fun RichApprovedAppCard(
     appItem: KioskPolicyManager.InstalledAppItem,
+    lastCacheClearEvent: AppCacheClearEventEntity? = null,
     onLaunch: () -> Unit,
-    onOpenAppInfo: () -> Unit = {}
+    onOpenAppInfo: () -> Unit = {},
+    onClearCache: () -> Unit = onOpenAppInfo
 ) {
     val roles = LocalKioskRoleColors.current
     val haptic = LocalHapticFeedback.current
     val bmp = remember(appItem.iconDrawable) { appItem.iconDrawable?.toComposeBitmap() }
+    val lastClearLabel = remember(lastCacheClearEvent) {
+        lastCacheClearEvent?.let { ev ->
+            val ts = if (ev.completedAtMs > 0L) ev.completedAtMs else ev.initiatedAtMs
+            val freedPart = if (ev.bytesFreed > 0L) " (-${DataUsageManager.formatDecimalBytes(ev.bytesFreed)})" else ""
+            "Last cache clear: ${PdfReportGenerator.formatFullTimestamp(ts)}$freedPart"
+        }
+    }
 
     Card(
         modifier = Modifier
@@ -1703,24 +1726,54 @@ private fun RichApprovedAppCard(
                     }
 
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        KioskStatusBadge(
-                            label = appItem.category.uppercase(),
-                            severity = when (appItem.category.uppercase()) {
-                                "COMMUNICATION" -> "BLUE"
-                                "OPERATIONS" -> "AMBER"
-                                "PRODUCTIVITY" -> "GREEN"
-                                else -> "GREY"
-                            }
-                        )
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            KioskStatusBadge(
+                                label = appItem.category.uppercase(),
+                                severity = when (appItem.category.uppercase()) {
+                                    "COMMUNICATION" -> "BLUE"
+                                    "OPERATIONS" -> "AMBER"
+                                    "PRODUCTIVITY" -> "GREEN"
+                                    else -> "GREY"
+                                }
+                            )
+                            Text(
+                                text = "• Ready",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StatusVerifiedGreen,
+                                fontWeight = FontWeight.SemiBold,
+                                softWrap = true
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onClearCache,
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .testTag("clear_cache_app_${appItem.packageName}")
+                        ) {
+                            Icon(
+                                Icons.Filled.DeleteSweep,
+                                contentDescription = "Clear cache for ${appItem.label}",
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Clear Cache", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                    }
+                    if (lastClearLabel != null) {
                         Text(
-                            text = "• Ready • Hold for App Info",
+                            text = lastClearLabel,
                             style = MaterialTheme.typography.labelSmall,
-                            color = StatusVerifiedGreen,
-                            fontWeight = FontWeight.SemiBold,
-                            softWrap = true
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            softWrap = true,
+                            modifier = Modifier.testTag("last_cache_clear_${appItem.packageName}")
                         )
                     }
                 }
@@ -1794,29 +1847,57 @@ private fun RichApprovedAppCard(
                                     }
                                 )
                                 Text(
-                                    text = "• Ready • Hold for App Info",
+                                    text = "• Ready • Hold or tap Clear Cache",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = StatusVerifiedGreen,
                                     fontWeight = FontWeight.SemiBold,
                                     softWrap = true
                                 )
                             }
+                            if (lastClearLabel != null) {
+                                Text(
+                                    text = lastClearLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    softWrap = true,
+                                    modifier = Modifier.testTag("last_cache_clear_${appItem.packageName}")
+                                )
+                            }
                         }
                     }
 
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(8.dp))
 
-                    Box(
-                        modifier = Modifier
-                            .background(roles.adminButtonBg, RoundedCornerShape(8.dp))
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "OPEN",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = roles.adminOnButton
-                        )
+                        OutlinedButton(
+                            onClick = onClearCache,
+                            modifier = Modifier
+                                .heightIn(min = 38.dp)
+                                .testTag("clear_cache_app_${appItem.packageName}")
+                        ) {
+                            Icon(
+                                Icons.Filled.DeleteSweep,
+                                contentDescription = "Clear cache for ${appItem.label}",
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Clear Cache", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .background(roles.adminButtonBg, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = "OPEN",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = roles.adminOnButton
+                            )
+                        }
                     }
                 }
             }

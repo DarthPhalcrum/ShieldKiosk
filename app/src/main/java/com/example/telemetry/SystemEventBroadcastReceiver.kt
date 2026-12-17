@@ -5,14 +5,11 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.UserManager
+import com.example.KioskServiceLocator
 import com.example.MainActivity
 import com.example.audit.AuditLogManager
-import com.example.data.KioskDatabase
 import com.example.data.PolicyConfigEntity
-import com.example.policy.KioskPolicyManager
-import com.example.security.AdminAuthenticationManager
 import com.example.security.CrashRecoveryManager
-import com.example.security.SecurityHoldManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,17 +43,16 @@ class SystemEventBroadcastReceiver : BroadcastReceiver() {
             true
         }
         if (action == Intent.ACTION_LOCKED_BOOT_COMPLETED || action == Intent.ACTION_BOOT_COMPLETED) {
-            // Synchronously mark boot grace before async work or early return so rapid SIM/clock
-            // broadcasts during startup never race against reconciliation.
-            runCatching {
-                val prefs = appContext.getSharedPreferences(SimStatusManager.PREFS_SHUTDOWN, Context.MODE_PRIVATE)
-                prefs.edit()
-                    .putBoolean(SimStatusManager.KEY_PENDING_BOOT_RECONCILIATION, true)
-                    .putLong(
-                        SimStatusManager.KEY_BOOT_GRACE_UNTIL_ELAPSED_MS,
-                        android.os.SystemClock.elapsedRealtime() + SimStatusManager.DEFAULT_BOOT_GRACE_WINDOW_MS
-                    )
-                    .apply()
+            // Synchronously mark Direct-Boot safe boot grace for BOTH SIM & Clock managers before
+            // async work or early Direct-Boot return so rapid SIM/timezone broadcasts never race!
+            val nowElapsed = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(0L)
+            SimStatusManager.markDirectBootSimSignalSynchronously(appContext, nowElapsed)
+            DeviceBaselineAndClockManager.markDirectBootClockSignalSynchronously(appContext, nowElapsed)
+            if (isUserUnlocked) {
+                runCatching {
+                    val services = KioskServiceLocator.getInstance(appContext)
+                    services.deviceBaselineAndClockManager.markSystemBootBroadcastReceived()
+                }
             }
         }
 
@@ -65,28 +61,26 @@ class SystemEventBroadcastReceiver : BroadcastReceiver() {
             return
         }
 
-        // Handle Device Shutdown / Power-off IMMEDIATELY and record pre-shutdown state
+        // Handle Device Shutdown / Power-off IMMEDIATELY and record pre-shutdown state synchronously
+        // on the shared singleton SimStatusManager so live SimRealtimeMonitor ignores radio teardown!
         if (action == Intent.ACTION_SHUTDOWN ||
             action == "android.intent.action.QUICKBOOT_POWEROFF" ||
             action == "com.htc.intent.action.QUICKBOOT_POWEROFF"
         ) {
+            if (isUserUnlocked) {
+                runCatching {
+                    KioskServiceLocator.getInstance(appContext).simStatusManager.recordDeviceShutdown("SHUTDOWN")
+                }
+            }
             val pendingShutdown = goAsync()
             CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                 try {
-                    val db = KioskDatabase.getInstance(appContext)
-                    val dao = db.kioskDao()
-                    val auditManager = AuditLogManager(appContext, dao)
-                    val adminAuth = AdminAuthenticationManager(appContext)
-                    val policyManager = KioskPolicyManager(appContext)
-                    val holdManager = SecurityHoldManager(
-                        context = appContext,
-                        dao = dao,
-                        auditLogManager = auditManager,
-                        adminAuthManager = adminAuth,
-                        policyManager = policyManager
-                    )
-                    val simManager = SimStatusManager(appContext, dao, auditManager, holdManager)
-                    val baselineManager = DeviceBaselineAndClockManager(appContext, dao, auditManager, simManager)
+                    if (!isUserUnlocked) return@launch
+                    val services = KioskServiceLocator.getInstance(appContext)
+                    val dao = services.dao
+                    val auditManager = services.auditLogManager
+                    val simManager = services.simStatusManager
+                    val baselineManager = services.deviceBaselineAndClockManager
                     val config = dao.getPolicyConfigOnce() ?: PolicyConfigEntity()
                     simManager.recordDeviceShutdown(config.deviceId)
                     baselineManager.recordDeviceShutdownTimestamp(config.deviceId)
@@ -111,20 +105,16 @@ class SystemEventBroadcastReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val db = KioskDatabase.getInstance(appContext)
-                val dao = db.kioskDao()
-                val auditManager = AuditLogManager(appContext, dao)
-                val adminAuth = AdminAuthenticationManager(appContext)
-                val policyManager = KioskPolicyManager(appContext)
-                val holdManager = SecurityHoldManager(
-                    context = appContext,
-                    dao = dao,
-                    auditLogManager = auditManager,
-                    adminAuthManager = adminAuth,
-                    policyManager = policyManager
-                )
-                val simManager = SimStatusManager(appContext, dao, auditManager, holdManager)
-                val baselineManager = DeviceBaselineAndClockManager(appContext, dao, auditManager, simManager)
+                // Reuse the process-wide singleton service locator so AuditLogManager.writeMutex,
+                // SimStatusManager.inspectMutex, and DeviceBaselineAndClockManager.mutex are shared!
+                val services = KioskServiceLocator.getInstance(appContext)
+                val dao = services.dao
+                val auditManager = services.auditLogManager
+                val policyManager = services.policyManager
+                val holdManager = services.securityHoldManager
+                val simManager = services.simStatusManager
+                val baselineManager = services.deviceBaselineAndClockManager
+                val dataManager = services.dataUsageManager
                 val config = dao.getPolicyConfigOnce() ?: PolicyConfigEntity()
                 val activeHold = holdManager.getActiveHoldOnce()
 
@@ -159,7 +149,6 @@ class SystemEventBroadcastReceiver : BroadcastReceiver() {
                                 isBootEvent = true
                             )
                             val primarySlot = recon.slots.firstOrNull { it.isSimPresent } ?: recon.slots.firstOrNull()
-                            val dataManager = DataUsageManager(appContext, dao, auditManager, holdManager)
                             dataManager.sampleAndEvaluateUsage(
                                 config = config,
                                 activeSimSlot = primarySlot?.slotLabel ?: "SIM SLOT 1",

@@ -28,9 +28,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CompanyContactEntity::class,
         ItSimRegistrationEntity::class,
         SimReplacementRecordEntity::class,
-        DeviceBaselineEntity::class
+        DeviceBaselineEntity::class,
+        AppCacheClearEventEntity::class
     ],
-    version = 8,
+    version = KioskDatabase.CURRENT_SCHEMA_VERSION,
     exportSchema = false
 )
 abstract class KioskDatabase : RoomDatabase() {
@@ -38,6 +39,7 @@ abstract class KioskDatabase : RoomDatabase() {
     abstract fun kioskDao(): KioskDao
 
     companion object {
+        const val CURRENT_SCHEMA_VERSION = 9
         private const val DATABASE_NAME = "shield_kiosk_audit.db"
 
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -326,7 +328,7 @@ abstract class KioskDatabase : RoomDatabase() {
         val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // 1. Add manual destination policy & manual device serial/asset overrides to policy_config
-                db.execSQL("ALTER TABLE policy_config ADD COLUMN allowManualDestinationNumbers INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE policy_config ADD COLUMN allowManualDestinationNumbers INTEGER NOT NULL DEFAULT 1")
                 db.execSQL("ALTER TABLE policy_config ADD COLUMN manualDeviceSerial TEXT NOT NULL DEFAULT ''")
                 db.execSQL("ALTER TABLE policy_config ADD COLUMN manualAssetTag TEXT NOT NULL DEFAULT ''")
 
@@ -416,6 +418,36 @@ abstract class KioskDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `app_cache_clear_events` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `eventUuid` TEXT NOT NULL,
+                        `deviceId` TEXT NOT NULL,
+                        `packageName` TEXT NOT NULL,
+                        `appDisplayName` TEXT NOT NULL,
+                        `initiatedAtMs` INTEGER NOT NULL,
+                        `completedAtMs` INTEGER NOT NULL DEFAULT 0,
+                        `utcOffsetMinutes` INTEGER NOT NULL DEFAULT 0,
+                        `method` TEXT NOT NULL,
+                        `actorIdentity` TEXT NOT NULL DEFAULT 'EMPLOYEE_USER',
+                        `cacheBytesBefore` INTEGER NOT NULL DEFAULT -1,
+                        `cacheBytesAfter` INTEGER NOT NULL DEFAULT -1,
+                        `bytesFreed` INTEGER NOT NULL DEFAULT 0,
+                        `verificationStatus` TEXT NOT NULL,
+                        `summary` TEXT NOT NULL,
+                        `linkedAuditSequence` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_app_cache_clear_events_eventUuid` ON `app_cache_clear_events` (`eventUuid`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_app_cache_clear_events_packageName` ON `app_cache_clear_events` (`packageName`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_app_cache_clear_events_initiatedAtMs` ON `app_cache_clear_events` (`initiatedAtMs`)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: KioskDatabase? = null
 
@@ -433,7 +465,8 @@ abstract class KioskDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
-                        MIGRATION_7_8
+                        MIGRATION_7_8,
+                        MIGRATION_8_9
                     )
                     .build()
                     .also { INSTANCE = it }

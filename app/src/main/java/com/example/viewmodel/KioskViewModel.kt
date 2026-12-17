@@ -7,8 +7,10 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.KioskServiceLocator
 import com.example.audit.AuditLogManager
+import com.example.data.AppCacheClearEventEntity
 import com.example.data.AuditEventEntity
 import com.example.data.CommunicationAuditEntity
 import com.example.data.CompanyContactEntity
@@ -234,6 +236,10 @@ class KioskViewModel(
         services.communicationAuditManager.observeSimReplacementHistory()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val appCacheClearEvents: StateFlow<List<AppCacheClearEventEntity>> =
+        services.dao.observeRecentAppCacheClearEvents(100)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     val totalAuditCount: StateFlow<Int> =
         services.auditLogManager.observeTotalEventCount()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
@@ -300,6 +306,14 @@ class KioskViewModel(
                 osLockTaskStateLabel = services.policyManager.getLockTaskStateLabel(),
                 crashDiagnostics = services.crashRecoveryManager.getDiagnosticsSnapshot()
             )
+        }
+        if (services.appCacheMaintenanceManager.hasPendingCacheClearSession()) {
+            viewModelScope.launch {
+                val completed = services.appCacheMaintenanceManager.completePendingCacheClearIfAny()
+                if (completed != null) {
+                    postMessage(completed.summary, isError = false)
+                }
+            }
         }
         refreshAllDeviceTelemetry(force = false)
     }
@@ -777,41 +791,82 @@ class KioskViewModel(
     }
 
     /**
-     * Press-and-hold operational shortcut on an approved app: opens Android System App Info
-     * (`ACTION_APPLICATION_DETAILS_SETTINGS`) so terminal operators can clear cache or daily
-     * app data without requiring IT Admin login, while keeping the external session window open.
+     * Initiates timestamped cache optimization for an IT-approved app (triggered via either the
+     * visible 'Clear Cache' button or press-and-hold shortcut). Opens Android System App Info
+     * (`ACTION_APPLICATION_DETAILS_SETTINGS`) while recording pre-clear cache bytes (when Usage
+     * Access is granted) and completes/timestamps the record automatically on `ON_RESUME`.
      */
     fun openApprovedAppInfoFromKiosk(
         callerActivity: Activity?,
         app: KioskPolicyManager.InstalledAppItem
     ) {
-        val cfg = policyConfig.value
+        clearApprovedAppCache(callerActivity = callerActivity, app = app, actorIdentity = "EMPLOYEE_USER")
+    }
+
+    fun clearApprovedAppCache(
+        callerActivity: Activity?,
+        app: KioskPolicyManager.InstalledAppItem,
+        actorIdentity: String = if (_transient.value.isAdminAuthenticated) _transient.value.activeAdminIdentity else "EMPLOYEE_USER"
+    ) {
         isApprovedExternalSessionActive = true
         approvedExternalWindowUntilElapsedMs = SystemClock.elapsedRealtime() + 60_000L
 
-        val result = if (callerActivity != null) {
-            services.policyManager.openApprovedAppInfo(app.packageName, cfg, callerActivity)
-        } else {
-            services.policyManager.openApprovedAppInfo(app.packageName, cfg)
-        }
-
         viewModelScope.launch {
-            result.onSuccess {
+            val cfg = services.dao.getPolicyConfigOnce() ?: policyConfig.value
+            val initResult = services.appCacheMaintenanceManager.beginApprovedAppCacheClear(
+                packageName = app.packageName,
+                appDisplayName = app.label,
+                config = cfg,
+                actorIdentity = actorIdentity,
+                callerActivity = callerActivity
+            )
+            if (initResult.success) {
                 services.auditLogManager.logEvent(
                     deviceId = cfg.deviceId,
                     eventType = AuditLogManager.EventTypes.APPROVED_APP_INFO_OPENED,
-                    summary = "Opened Android App Info for approved app '${app.label}' (${app.packageName}) via press-and-hold (cache/data maintenance).",
+                    summary = "Opened Android App Info for approved app '${app.label}' (${app.packageName}) for timestamped cache optimization.",
                     relatedService = app.packageName,
                     requiresItReview = false,
                     isCriticalSecurityEvent = false,
                     eventCategory = AuditLogManager.Categories.OPERATIONAL,
-                    adminIdentity = "EMPLOYEE_USER",
+                    adminIdentity = actorIdentity,
                     eventResult = "SUCCESS"
                 )
-            }.onFailure { err ->
+                postMessage(initResult.message, isError = false)
+            } else {
                 isApprovedExternalSessionActive = false
-                postMessage(err.message ?: "App Info could not be opened.", isError = true)
+                postMessage(initResult.message, isError = true)
             }
+        }
+    }
+
+    fun clearShieldKioskOwnCache() {
+        val actor = if (_transient.value.isAdminAuthenticated) _transient.value.activeAdminIdentity else "EMPLOYEE_USER"
+        viewModelScope.launch {
+            val cfg = services.dao.getPolicyConfigOnce() ?: policyConfig.value
+            val result = services.appCacheMaintenanceManager.clearShieldKioskOwnCache(
+                deviceId = cfg.deviceId,
+                actorIdentity = actor
+            )
+            postMessage(result.summary, isError = false)
+        }
+    }
+
+    fun openSystemStorageCacheOptimization(callerActivity: Activity?) {
+        val actor = if (_transient.value.isAdminAuthenticated) _transient.value.activeAdminIdentity else "EMPLOYEE_USER"
+        isApprovedExternalSessionActive = true
+        approvedExternalWindowUntilElapsedMs = SystemClock.elapsedRealtime() + 60_000L
+        viewModelScope.launch {
+            val cfg = services.dao.getPolicyConfigOnce() ?: policyConfig.value
+            val result = services.appCacheMaintenanceManager.beginSystemStorageCacheOptimization(
+                config = cfg,
+                actorIdentity = actor,
+                callerActivity = callerActivity
+            )
+            if (!result.success) {
+                isApprovedExternalSessionActive = false
+            }
+            postMessage(result.message, isError = !result.success)
         }
     }
 
@@ -970,12 +1025,13 @@ class KioskViewModel(
         iccid: String = "",
         carrier: String = "",
         status: String = "ACTIVE",
-        reason: String = ""
+        reason: String = "",
+        oldSimStatus: String = ""
     ) {
         if (!_transient.value.isAdminAuthenticated) return
         val admin = _transient.value.activeAdminIdentity
-        val devId = policyConfig.value.deviceId
         viewModelScope.launch {
+            val devId = (services.dao.getPolicyConfigOnce() ?: policyConfig.value).deviceId
             val res = services.communicationAuditManager.registerItCompanySimNumber(
                 slotIndex = slotIndex,
                 slotLabel = slotLabel,
@@ -986,7 +1042,8 @@ class KioskViewModel(
                 iccid = iccid,
                 carrier = carrier,
                 status = status,
-                replacementReason = reason
+                replacementReason = reason,
+                oldSimStatus = oldSimStatus
             )
             if (res.isSuccess) {
                 postMessage("Official company SIM recorded for $slotLabel.", isError = false)
@@ -1000,7 +1057,7 @@ class KioskViewModel(
         if (!_transient.value.isAdminAuthenticated) return
         val admin = _transient.value.activeAdminIdentity
         viewModelScope.launch {
-            val current = policyConfig.value
+            val current = services.dao.getPolicyConfigOnce() ?: policyConfig.value
             val updated = current.copy(
                 manualDeviceSerial = serial.trim(),
                 manualAssetTag = assetTag.trim(),
@@ -1023,7 +1080,7 @@ class KioskViewModel(
         if (!_transient.value.isAdminAuthenticated) return
         val admin = _transient.value.activeAdminIdentity
         viewModelScope.launch {
-            val current = policyConfig.value
+            val current = services.dao.getPolicyConfigOnce() ?: policyConfig.value
             val updated = current.copy(
                 allowManualDestinationNumbers = allowed,
                 updatedAtMs = System.currentTimeMillis()
@@ -1941,12 +1998,14 @@ class KioskViewModel(
                 services.adminAuthManager.isRecoveryMechanismAvailable()
             )
             val baselineSnap = services.dao.getDeviceBaselineOnce()
+            val cacheClearLogs = services.dao.getRecentAppCacheClearEventsOnce(100)
+            val appVersionLabel = "v${BuildConfig.VERSION_NAME} (Code ${BuildConfig.VERSION_CODE})"
             val periodLabel = "Last $daysBack Days (${appUsage.periodFilter.displayLabel} App Attribution)"
 
             val csvReport = services.csvReportGenerator.generateDeviceReportCsv(
                 periodLabel = periodLabel,
                 adminIdentity = actor,
-                appVersionLabel = "2.5-Enterprise",
+                appVersionLabel = appVersionLabel,
                 config = cfg,
                 posReadiness = posReadiness,
                 chainVerification = chain,
@@ -1957,7 +2016,8 @@ class KioskViewModel(
                 securityHolds = holds,
                 alerts = alerts,
                 auditEvents = events,
-                deviceBaseline = baselineSnap
+                deviceBaseline = baselineSnap,
+                cacheClearEvents = cacheClearLogs
             )
 
             val pdfReport = services.pdfReportGenerator.generateAuditReportPdf(
@@ -1970,14 +2030,15 @@ class KioskViewModel(
                 alerts = alerts,
                 auditEvents = events,
                 adminIdentity = actor,
-                appVersionLabel = "2.5-Enterprise",
+                appVersionLabel = appVersionLabel,
                 posReadiness = posReadiness,
                 liveSimSlots = liveSlots,
                 simEvents = simEvents,
                 appUsageReport = appUsage,
                 securityHolds = holds,
                 companionCsv = csvReport,
-                deviceBaseline = baselineSnap
+                deviceBaseline = baselineSnap,
+                cacheClearEvents = cacheClearLogs
             )
 
             services.auditLogManager.logEvent(

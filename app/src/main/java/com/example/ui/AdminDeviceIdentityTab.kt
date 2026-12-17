@@ -110,7 +110,7 @@ fun AdminDeviceIdentityTab(
     hardwareInfo: DeviceStatusManager.HardwareIdentityInfo,
     adminIdentity: String,
     onUpdateDeviceIdentifiers: (serial: String, assetTag: String) -> Unit,
-    onRegisterOrReplaceSim: (slotIndex: Int, slotLabel: String, number: String, iccid: String, carrier: String, status: String, reason: String, notes: String) -> Unit,
+    onRegisterOrReplaceSim: (slotIndex: Int, slotLabel: String, number: String, iccid: String, carrier: String, status: String, reason: String, notes: String, oldSimStatus: String) -> Unit,
     onGenerateDeviceAuditReport: () -> Unit
 ) {
     val roles = LocalKioskRoleColors.current
@@ -615,7 +615,8 @@ fun AdminDeviceIdentityTab(
                             newCarrierInput,
                             newStatusInput,
                             reasonInput,
-                            notesInput
+                            notesInput,
+                            if (currentReg != null) oldStatusInput else ""
                         )
                         showRegisterSimDialog = false
                     },

@@ -56,7 +56,7 @@ class CommunicationAuditManager(
     private val ioScope: CoroutineScope
 ) {
     private val appContext = context.applicationContext
-    private var activeCallTimeoutJob: Job? = null
+    private val activeCallTimeoutJobs = ConcurrentHashMap<Long, Job>()
 
     // Track active call listeners by communication log ID
     private val activeCalls = ConcurrentHashMap<Long, CallStateTracker>()
@@ -83,7 +83,8 @@ class CommunicationAuditManager(
         val destinationNumber: String,
         val initiatedAtMs: Long,
         var offhookStartMs: Long = 0L,
-        var isConnected: Boolean = false
+        var isConnected: Boolean = false,
+        var hasSeenNonIdleState: Boolean = false
     )
 
     // Flow observations
@@ -284,7 +285,7 @@ class CommunicationAuditManager(
                 sanitizedNumber = sanitized,
                 classification = classification,
                 communicationLogId = logId,
-                contactName = contactName,
+                contactName = effectiveContact,
                 userMessage = "Blocked by IT policy: Calling is currently disabled on this station."
             )
         }
@@ -311,7 +312,7 @@ class CommunicationAuditManager(
             sanitizedNumber = sanitized,
             classification = classification,
             communicationLogId = logId,
-            contactName = contactName,
+            contactName = effectiveContact,
             directActionTaken = hasCallPhone,
             launchIntent = callIntent,
             userMessage = "Calling $sanitized$displayNameTag (#$auditSeq)..."
@@ -343,10 +344,12 @@ class CommunicationAuditManager(
             }
             runCatching {
                 tm.registerTelephonyCallback(appContext.mainExecutor, callback)
-                activeCallTimeoutJob = ioScope.launch {
+                activeCallTimeoutJobs.remove(logId)?.cancel()
+                activeCallTimeoutJobs[logId] = ioScope.launch {
                     delay(MAX_CALL_OBSERVE_MS)
                     runCatching { tm.unregisterTelephonyCallback(callback) }
                     activeCalls.remove(logId)
+                    activeCallTimeoutJobs.remove(logId)
                 }
             }
         } else {
@@ -363,30 +366,36 @@ class CommunicationAuditManager(
             runCatching {
                 @Suppress("DEPRECATION")
                 tm.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
-                activeCallTimeoutJob = ioScope.launch {
+                activeCallTimeoutJobs.remove(logId)?.cancel()
+                activeCallTimeoutJobs[logId] = ioScope.launch {
                     delay(MAX_CALL_OBSERVE_MS)
                     @Suppress("DEPRECATION")
                     runCatching { tm.listen(listener, PhoneStateListener.LISTEN_NONE) }
                     activeCalls.remove(logId)
+                    activeCallTimeoutJobs.remove(logId)
                 }
             }
         }
     }
 
-    private fun handleCallStateTransition(
+    internal fun handleCallStateTransition(
         tracker: CallStateTracker,
         state: Int,
         onComplete: () -> Unit
     ) {
         when (state) {
+            TelephonyManager.CALL_STATE_RINGING -> {
+                tracker.hasSeenNonIdleState = true
+            }
             TelephonyManager.CALL_STATE_OFFHOOK -> {
+                tracker.hasSeenNonIdleState = true
                 if (tracker.offhookStartMs == 0L) {
                     tracker.offhookStartMs = System.currentTimeMillis()
                     tracker.isConnected = true
                     ioScope.launch {
                         dao.updateCallCompletionMetadata(
                             id = tracker.logId,
-                            terminatedAtMs = 0L,
+                            terminatedAtMs = null,
                             durationSeconds = 0L,
                             initiationResult = "CONNECTED",
                             callOutcome = "ANSWERED"
@@ -395,6 +404,12 @@ class CommunicationAuditManager(
                 }
             }
             TelephonyManager.CALL_STATE_IDLE -> {
+                // Android delivers an initial sticky CALL_STATE_IDLE immediately upon registering
+                // a TelephonyCallback / PhoneStateListener before the call even begins dialing!
+                // Ignore that initial IDLE until the modem has entered RINGING or OFFHOOK.
+                if (!tracker.hasSeenNonIdleState) {
+                    return
+                }
                 val endMs = System.currentTimeMillis()
                 val durSec = if (tracker.offhookStartMs > 0L) {
                     ((endMs - tracker.offhookStartMs) / 1000L).coerceAtLeast(1L)
@@ -411,6 +426,7 @@ class CommunicationAuditManager(
                     )
                 }
                 activeCalls.remove(tracker.logId)
+                activeCallTimeoutJobs.remove(tracker.logId)?.cancel()
                 onComplete()
             }
         }
@@ -556,7 +572,7 @@ class CommunicationAuditManager(
                 sanitizedNumber = sanitized,
                 classification = classification,
                 communicationLogId = logId,
-                contactName = contactName,
+                contactName = effectiveContact,
                 directActionTaken = true,
                 launchIntent = null,
                 userMessage = "Submitting SMS to $sanitized$displayNameTag..."
@@ -571,7 +587,7 @@ class CommunicationAuditManager(
                 sanitizedNumber = sanitized,
                 classification = classification,
                 communicationLogId = logId,
-                contactName = contactName,
+                contactName = effectiveContact,
                 directActionTaken = false,
                 launchIntent = composeIntent,
                 userMessage = "Opening managed SMS composer for $sanitized..."
@@ -834,7 +850,8 @@ class CommunicationAuditManager(
         iccid: String = "",
         carrier: String = "",
         status: String = "ACTIVE",
-        replacementReason: String = ""
+        replacementReason: String = "",
+        oldSimStatus: String = ""
     ): Result<Long> {
         val cleanNumber = sanitizePhoneNumber(registeredNumber)
         if (cleanNumber.length < 3) {
@@ -848,10 +865,14 @@ class CommunicationAuditManager(
             previousSim.registeredNumber != cleanNumber ||
             (iccid.isNotBlank() && previousSim.iccid.isNotBlank() && previousSim.iccid != iccid) ||
             replacementReason.isNotBlank() ||
+            oldSimStatus.isNotBlank() ||
             status == "REPLACED"
         )
 
         if (isReplacement && previousSim != null) {
+            val resolvedOldStatus = oldSimStatus.trim().ifBlank {
+                if (status == "REPLACED") "REPLACED" else previousSim.status
+            }
             val replacementRecord = SimReplacementRecordEntity(
                 replacementUuid = UUID.randomUUID().toString(),
                 deviceId = deviceId,
@@ -860,10 +881,10 @@ class CommunicationAuditManager(
                 oldPhoneNumber = previousSim.registeredNumber,
                 oldIccid = previousSim.iccid,
                 oldCarrier = previousSim.carrier,
-                oldSimStatus = if (status == "REPLACED") "REPLACED" else previousSim.status,
+                oldSimStatus = resolvedOldStatus,
                 newPhoneNumber = cleanNumber,
-                newIccid = iccid,
-                newCarrier = carrier,
+                newIccid = iccid.trim(),
+                newCarrier = carrier.trim(),
                 reason = replacementReason.ifBlank { "SIM card replacement by IT" },
                 adminIdentity = adminIdentity,
                 replacedAtMs = now,

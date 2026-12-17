@@ -8,6 +8,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
 import android.util.Log
+import androidx.core.content.ContextCompat
 
 /**
  * WHAT THIS CLASS DOES (EXPLAINED FOR A BEGINNER):
@@ -68,7 +69,12 @@ class CallAudioRouteManager(private val context: Context) {
         if (headsetReceiverRegistered) return
         runCatching {
             val filter = IntentFilter(Intent.ACTION_HEADSET_PLUG)
-            appContext.registerReceiver(headsetReceiver, filter)
+            ContextCompat.registerReceiver(
+                appContext,
+                headsetReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
             headsetReceiverRegistered = true
         }.onFailure {
             Log.w("CallAudioRoute", "Failed to register headset plug receiver: ${it.message}")

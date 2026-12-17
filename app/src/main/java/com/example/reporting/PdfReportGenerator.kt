@@ -11,7 +11,9 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import com.example.BuildConfig
 import com.example.audit.AuditLogManager
+import com.example.data.AppCacheClearEventEntity
 import com.example.data.AuditEventEntity
 import com.example.data.DataUsageSnapshotEntity
 import com.example.data.DeviceBaselineEntity
@@ -23,8 +25,10 @@ import com.example.data.SimEventHistoryEntity
 import com.example.data.SimReplacementRecordEntity
 import com.example.data.SimStateSnapshotEntity
 import com.example.policy.KioskPolicyManager
+import com.example.telemetry.AppCacheMaintenanceManager
 import com.example.telemetry.AppDataUsageManager
 import com.example.telemetry.DataUsageManager
+import com.example.telemetry.DeviceStatusManager
 import com.example.telemetry.SimStatusManager
 import java.io.File
 import java.io.FileOutputStream
@@ -72,14 +76,15 @@ class PdfReportGenerator(private val context: Context) {
         alerts: List<SecurityAlertEntity>,
         auditEvents: List<AuditEventEntity>,
         adminIdentity: String = "IT_ADMIN",
-        appVersionLabel: String = "2.5-Enterprise",
+        appVersionLabel: String = "v${BuildConfig.VERSION_NAME}",
         posReadiness: KioskPolicyManager.PosLockdownReadiness? = null,
         liveSimSlots: List<SimStatusManager.ObservedSimSlot> = emptyList(),
         simEvents: List<SimEventHistoryEntity> = emptyList(),
         appUsageReport: AppDataUsageManager.AppUsageReport? = null,
         securityHolds: List<SecurityHoldEntity> = emptyList(),
         companionCsv: CsvReportGenerator.GeneratedCsvReport? = null,
-        deviceBaseline: DeviceBaselineEntity? = null
+        deviceBaseline: DeviceBaselineEntity? = null,
+        cacheClearEvents: List<AppCacheClearEventEntity> = emptyList()
     ): GeneratedPdfReport = withContext(Dispatchers.IO) {
         val reportsDir = File(context.cacheDir, "audit_reports").apply { mkdirs() }
         // Clean old PDF files (preserve freshly written companion CSV if present)
@@ -112,7 +117,8 @@ class PdfReportGenerator(private val context: Context) {
                 securityHolds = securityHolds,
                 alerts = alerts,
                 auditEvents = auditEvents,
-                deviceBaseline = deviceBaseline
+                deviceBaseline = deviceBaseline,
+                cacheClearEvents = cacheClearEvents
             )
         }.getOrElse {
             writeStandardPdf14Fallback(
@@ -256,6 +262,16 @@ class PdfReportGenerator(private val context: Context) {
                 textSize = 8.5f
                 typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
             }
+            val mutedSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.GRAY
+                textSize = 8.0f
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+            }
+            val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.DKGRAY
+                textSize = 8.0f
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+            }
             val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.rgb(15, 23, 42)
                 textSize = 8.5f
@@ -292,9 +308,10 @@ class PdfReportGenerator(private val context: Context) {
             y += 14f
 
             c1.drawRect(margin, y, margin + contentWidth, y + 62f, cardBgPaint)
-            val serialSource = if (config.manualDeviceSerial.isNotBlank()) "IT-REGISTERED" else "SYSTEM DETECTED"
-            val effectiveSerial = config.manualDeviceSerial.ifBlank { Build.SERIAL }
-            val assetTag = config.manualAssetTag.ifBlank { "Unassigned" }
+            val hwInfo = DeviceStatusManager(context).readHardwareIdentifiers(config)
+            val serialSource = hwInfo.serialSource
+            val effectiveSerial = hwInfo.effectiveSerial
+            val assetTag = hwInfo.assetTag
 
             c1.drawText("Company Device ID: ${config.deviceId}", margin + 8f, y + 14f, boldBodyPaint)
             c1.drawText("Organization: ${config.organizationName}", margin + 260f, y + 14f, bodyPaint)
@@ -347,7 +364,7 @@ class PdfReportGenerator(private val context: Context) {
                         "Source: ${if (regSim != null) "IT-VERIFIED (${regSim.registeredByAdmin})" else "HARDWARE_DETECTED"} | Det. Num: ${slot.phoneNumberLabel}",
                         colSlot,
                         y + 20f,
-                        whiteSubPaint.apply { color = Color.GRAY }
+                        mutedSubPaint
                     )
                     y += 26f
                 }
@@ -385,7 +402,7 @@ class PdfReportGenerator(private val context: Context) {
             }
 
             // Page 1 footer
-            c1.drawText("Page 1 of 2 • ShieldKiosk Enterprise Device Management", margin, pageHeight - 16f, whiteSubPaint.apply { color = Color.DKGRAY })
+            c1.drawText("Page 1 of 2 • ShieldKiosk Enterprise Device Management", margin, pageHeight - 16f, footerPaint)
             pdfDoc.finishPage(page1)
 
             // PAGE 2: Sections D & E + Operational Summary
@@ -463,7 +480,7 @@ class PdfReportGenerator(private val context: Context) {
             c2.drawText("This document is an internal IT operational diagnostic audit report compiled locally from device storage.", margin + 8f, y + 26f, bodyPaint)
             c2.drawText("Hardware serial and ICCID values are truthfully labeled by source (Automatic vs IT-Registered).", margin + 8f, y + 38f, bodyPaint)
 
-            c2.drawText("Page 2 of 2 • Official Enterprise Inventory Audit Report", margin, pageHeight - 16f, whiteSubPaint.apply { color = Color.DKGRAY })
+            c2.drawText("Page 2 of 2 • Official Enterprise Inventory Audit Report", margin, pageHeight - 16f, footerPaint)
             pdfDoc.finishPage(page2)
 
             FileOutputStream(outFile).use { fos ->
@@ -493,7 +510,8 @@ class PdfReportGenerator(private val context: Context) {
         securityHolds: List<SecurityHoldEntity>,
         alerts: List<SecurityAlertEntity>,
         auditEvents: List<AuditEventEntity>,
-        deviceBaseline: DeviceBaselineEntity? = null
+        deviceBaseline: DeviceBaselineEntity? = null,
+        cacheClearEvents: List<AppCacheClearEventEntity> = emptyList()
     ): Int {
         val pdfDoc = PdfDocument()
         try {
@@ -875,6 +893,28 @@ class PdfReportGenerator(private val context: Context) {
                 }
                 canvas.drawLine(margin, cursorY - 2f, pageWidth - margin, cursorY - 2f, dividerPaint)
                 cursorY += 5f
+            }
+
+            // SECTION F - TIMESTAMPED APPLICATION CACHE OPTIMIZATION LOG
+            if (cacheClearEvents.isNotEmpty()) {
+                cursorY += 8f
+                drawColorSectionHeader(
+                    "SECTION F — TIMESTAMPED APPLICATION CACHE OPTIMIZATION LOG (${cacheClearEvents.size} EVENTS)",
+                    ReportVisualGroup.COMMS_AND_OPERATIONS
+                )
+                cacheClearEvents.take(25).forEach { cacheEv ->
+                    val ts = if (cacheEv.completedAtMs > 0L) cacheEv.completedAtMs else cacheEv.initiatedAtMs
+                    drawWrappedLines(
+                        "[${formatFullTimestamp(ts)}] ${cacheEv.appDisplayName} (${cacheEv.packageName}) • ${cacheEv.verificationStatus} • Actor=${cacheEv.actorIdentity}",
+                        boldBodyPaint,
+                        lineSpacing = 11.5f
+                    )
+                    drawWrappedLines(
+                        "   Method=${cacheEv.method} | Before=${AppCacheMaintenanceManager.formatCacheSizeOrUnavailable(cacheEv.cacheBytesBefore)} | After=${AppCacheMaintenanceManager.formatCacheSizeOrUnavailable(cacheEv.cacheBytesAfter)} | Freed=${DataUsageManager.formatDecimalBytes(cacheEv.bytesFreed)}",
+                        monoPaint,
+                        lineSpacing = 10.5f
+                    )
+                }
             }
 
             drawFooter(canvas, currentPageNumber)

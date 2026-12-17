@@ -130,6 +130,7 @@ fun ShieldKioskRootApp(
     val unsyncedAuditCount by viewModel.unsyncedAuditCount.collectAsStateWithLifecycle()
     val simSnapshots by viewModel.recentSimSnapshots.collectAsStateWithLifecycle()
     val simReplacementHistory by viewModel.simReplacementHistory.collectAsStateWithLifecycle()
+    val appCacheClearEvents by viewModel.appCacheClearEvents.collectAsStateWithLifecycle()
     val syncState by viewModel.syncQueueState.collectAsStateWithLifecycle()
     val deviceBaseline by viewModel.deviceBaseline.collectAsStateWithLifecycle()
 
@@ -204,8 +205,31 @@ fun ShieldKioskRootApp(
                     onUpdateContact = viewModel::updateCompanyContact,
                     onToggleContactActive = viewModel::toggleContactActive,
                     onDeleteContact = viewModel::deleteCompanyContact,
-                    onRegisterItSimNumber = viewModel::registerItCompanySim,
-                    onRegisterOrReplaceSim = viewModel::registerItCompanySim,
+                    onRegisterItSimNumber = { slotIndex, slotLabel, number, notes ->
+                        viewModel.registerItCompanySim(
+                            slotIndex = slotIndex,
+                            slotLabel = slotLabel,
+                            number = number,
+                            notes = notes
+                        )
+                    },
+                    onRegisterOrReplaceSim = { slotIndex, slotLabel, number, iccid, carrier, status, reason, notes, oldSimStatus ->
+                        viewModel.registerItCompanySim(
+                            slotIndex = slotIndex,
+                            slotLabel = slotLabel,
+                            number = number,
+                            notes = notes,
+                            iccid = iccid,
+                            carrier = carrier,
+                            status = status,
+                            reason = reason,
+                            oldSimStatus = oldSimStatus
+                        )
+                    },
+                    appCacheClearEvents = appCacheClearEvents,
+                    onClearApprovedAppCache = { act, app -> viewModel.clearApprovedAppCache(act, app) },
+                    onClearSelfCache = viewModel::clearShieldKioskOwnCache,
+                    onOpenSystemCacheOptimization = { act -> viewModel.openSystemStorageCacheOptimization(act) },
                     onUpdateDeviceIdentifiers = viewModel::updateDeviceIdentifiers,
                     onToggleAllowManualNumbers = viewModel::setAllowManualDestinationNumbers,
                     onUpdateSecurityHoldPolicy = viewModel::updateSecurityHoldPolicy,
@@ -340,6 +364,8 @@ fun ShieldKioskRootApp(
                     onRefreshTelemetry = { viewModel.refreshAllDeviceTelemetry(force = true) },
                     onLaunchApprovedApp = viewModel::launchApprovedAppFromKiosk,
                     onOpenApprovedAppInfo = viewModel::openApprovedAppInfoFromKiosk,
+                    appCacheClearEvents = appCacheClearEvents,
+                    onClearApprovedAppCache = { act, app -> viewModel.clearApprovedAppCache(act, app, "EMPLOYEE_USER") },
                     onInitiateManagedComm = { rawNum, commType ->
                         if (commType == "SMS") {
                             viewModel.executeControlledSms(rawNum, "Official company message.") { intent ->

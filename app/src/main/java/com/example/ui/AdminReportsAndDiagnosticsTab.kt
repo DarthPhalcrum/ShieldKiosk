@@ -65,6 +65,7 @@ import com.example.R
 import com.example.audit.AuditLogManager
 import com.example.data.AuditEventEntity
 import com.example.data.DeviceBaselineEntity
+import com.example.data.KioskDatabase
 import com.example.data.PolicyConfigEntity
 import com.example.policy.KioskPolicyManager
 import com.example.reporting.PdfReportGenerator
@@ -441,7 +442,7 @@ fun AdminReportsAndDiagnosticsTab(
                             )
                             val uptimeMin = android.os.SystemClock.elapsedRealtime() / 60_000L
                             Text(
-                                text = "Uptime: $uptimeMin min since boot • SQLite Database: Room Schema v8 (Verified)",
+                                text = "Uptime: $uptimeMin min since boot • SQLite Database: Room Schema v${KioskDatabase.CURRENT_SCHEMA_VERSION} (Verified)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

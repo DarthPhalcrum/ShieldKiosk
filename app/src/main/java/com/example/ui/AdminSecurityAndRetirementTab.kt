@@ -503,10 +503,11 @@ fun AdminSecurityAndRetirementTab(
                                 color = roles.adminOnContainer,
                                 fontWeight = FontWeight.Bold
                             )
+                            val adminReceiverComponent = "${com.example.BuildConfig.APPLICATION_ID}/${com.example.policy.KioskDeviceAdminReceiver::class.java.name}"
                             Text(
-                                text = "1. One-Time Offline Recovery Key: Open the IT Admin Login dialog on the Kiosk Dashboard -> tap 'Use Offline Recovery Key' -> enter the 16-character Recovery Key printed at enrollment. It resets your passphrase and rotates to a brand-new Recovery Key.\n" +
+                                text = "1. One-Time Offline Recovery Key: Open the IT Admin Login dialog on the Kiosk Dashboard -> tap 'Use Offline Recovery Key' -> enter the 12-character Recovery Key printed at enrollment. It resets your passphrase and rotates to a brand-new Recovery Key.\n" +
                                     "2. Crash-Loop Auto-Pause: If ShieldKiosk ever crashes 3 times within 60 seconds, CrashRecoveryManager automatically pauses boot/LockTask relaunch so you can service the phone.\n" +
-                                    "3. Physical IT Desk ADB Recovery (if USB Debugging was left enabled by IT): Connect via USB and run `adb shell am start -a android.settings.SETTINGS` or `adb shell dpm remove-active-admin com.aistudio.shieldkiosk.mrxkpq/com.example.policy.ShieldDeviceAdminReceiver`.",
+                                    "3. Physical IT Desk ADB Recovery (if USB Debugging was left enabled by IT): Connect via USB and run `adb shell am start -a android.settings.SETTINGS` or `adb shell dpm remove-active-admin $adminReceiverComponent`.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = roles.adminOnContainer
                             )
