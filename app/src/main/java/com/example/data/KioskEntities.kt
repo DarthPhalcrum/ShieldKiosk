@@ -478,3 +478,46 @@ data class DeviceBaselineEntity(
     }
 }
 
+/**
+ * Timestamped Application Cache Optimization Ledger (Schema v9):
+ * Tracks every cache-clearing action initiated for IT-authorized applications, OS storage cache
+ * cleanup, or ShieldKiosk's own local temp cache with exact timestamps, UTC offset, actor,
+ * before/after cache size (when OS Usage Access permits `StorageStatsManager` inspection), and
+ * honest verification status.
+ */
+@Entity(
+    tableName = "app_cache_clear_events",
+    indices = [
+        Index(value = ["eventUuid"], unique = true),
+        Index(value = ["packageName"]),
+        Index(value = ["initiatedAtMs"])
+    ]
+)
+data class AppCacheClearEventEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val eventUuid: String,
+    val deviceId: String,
+    val packageName: String,
+    val appDisplayName: String,
+    val initiatedAtMs: Long,
+    val completedAtMs: Long = 0L,
+    val utcOffsetMinutes: Int = 0,
+    /** ANDROID_APP_INFO_CACHE_CLEAR, OS_STORAGE_CACHE_DIALOG, or SELF_APP_CACHE_CLEAR */
+    val method: String,
+    val actorIdentity: String = "EMPLOYEE_USER",
+    /** -1L when OS Usage Access / StorageStatsManager is unavailable on this device/API. */
+    val cacheBytesBefore: Long = -1L,
+    /** -1L when OS Usage Access / StorageStatsManager is unavailable on this device/API. */
+    val cacheBytesAfter: Long = -1L,
+    val bytesFreed: Long = 0L,
+    /**
+     * PENDING_USER_ACTION, VERIFIED_CACHE_REDUCED, VERIFIED_ALREADY_CLEAN,
+     * NO_CACHE_REDUCTION_OBSERVED, COMPLETED_UNVERIFIED_NO_USAGE_ACCESS, SELF_CACHE_CLEARED, FAILED
+     */
+    val verificationStatus: String,
+    val summary: String,
+    val linkedAuditSequence: Long = 0L
+)
+
+

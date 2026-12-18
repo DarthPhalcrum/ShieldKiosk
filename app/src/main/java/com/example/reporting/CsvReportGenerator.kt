@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.core.content.FileProvider
 import com.example.audit.AuditLogManager
+import com.example.data.AppCacheClearEventEntity
 import com.example.data.AuditEventEntity
 import com.example.data.DataUsageSnapshotEntity
 import com.example.data.DeviceBaselineEntity
@@ -16,8 +17,10 @@ import com.example.data.SecurityHoldEntity
 import com.example.data.SimEventHistoryEntity
 import com.example.data.SimReplacementRecordEntity
 import com.example.policy.KioskPolicyManager
+import com.example.telemetry.AppCacheMaintenanceManager
 import com.example.telemetry.AppDataUsageManager
 import com.example.telemetry.DataUsageManager
+import com.example.telemetry.DeviceStatusManager
 import com.example.telemetry.SimStatusManager
 import java.io.File
 import java.security.MessageDigest
@@ -62,9 +65,10 @@ class CsvReportGenerator(private val context: Context) {
         securityHolds: List<SecurityHoldEntity>,
         alerts: List<SecurityAlertEntity>,
         auditEvents: List<AuditEventEntity>,
-        deviceBaseline: DeviceBaselineEntity? = null
+        deviceBaseline: DeviceBaselineEntity? = null,
+        cacheClearEvents: List<AppCacheClearEventEntity> = emptyList()
     ): GeneratedCsvReport = withContext(Dispatchers.IO) {
-        val reportsDir = File(context.cacheDir, "audit_reports").apply { mkdirs() }
+        val reportsDir = File(context.cacheDir, PdfReportGenerator.AUDIT_REPORTS_CACHE_DIR).apply { mkdirs() }
         val nowMs = System.currentTimeMillis()
         val fileStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(nowMs))
         val safeDevId = config.deviceId.replace(Regex("[^A-Za-z0-9_-]"), "_")
@@ -246,6 +250,25 @@ class CsvReportGenerator(private val context: Context) {
             )
         }
 
+        // Section F - Timestamped Application Cache Optimization History
+        if (cacheClearEvents.isNotEmpty()) {
+            cacheClearEvents.forEach { cacheEv ->
+                val ts = if (cacheEv.completedAtMs > 0L) cacheEv.completedAtMs else cacheEv.initiatedAtMs
+                rows.add(
+                    listOf(
+                        "F_CACHE_OPTIMIZATION",
+                        cacheEv.packageName,
+                        cacheEv.appDisplayName,
+                        PdfReportGenerator.formatFullTimestamp(ts),
+                        "Actor=${cacheEv.actorIdentity}",
+                        "Method=${cacheEv.method} | Status=${cacheEv.verificationStatus}",
+                        "Before=${AppCacheMaintenanceManager.formatCacheSizeOrUnavailable(cacheEv.cacheBytesBefore)} | After=${AppCacheMaintenanceManager.formatCacheSizeOrUnavailable(cacheEv.cacheBytesAfter)} | Freed=${DataUsageManager.formatDecimalBytes(cacheEv.bytesFreed)}",
+                        cacheEv.summary
+                    )
+                )
+            }
+        }
+
         outFile.bufferedWriter(Charsets.UTF_8).use { writer ->
             rows.forEach { cols ->
                 writer.write(cols.joinToString(",") { escapeCsv(it) })
@@ -307,7 +330,7 @@ class CsvReportGenerator(private val context: Context) {
         simEvents: List<SimEventHistoryEntity>,
         alerts: List<SecurityAlertEntity>
     ): GeneratedCsvReport = withContext(Dispatchers.IO) {
-        val reportsDir = File(context.cacheDir, "audit_reports").apply { mkdirs() }
+        val reportsDir = File(context.cacheDir, PdfReportGenerator.AUDIT_REPORTS_CACHE_DIR).apply { mkdirs() }
         val nowMs = System.currentTimeMillis()
         val fileStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(nowMs))
         val safeDevId = config.deviceId.replace(Regex("[^A-Za-z0-9_-]"), "_")
@@ -331,10 +354,11 @@ class CsvReportGenerator(private val context: Context) {
             )
         )
 
-        // SECTION A: DEVICE IDENTIFICATION
-        val serialSource = if (config.manualDeviceSerial.isNotBlank()) "IT-REGISTERED" else "SYSTEM_DETECTED"
-        val effectiveSerial = config.manualDeviceSerial.ifBlank { Build.SERIAL }
-        val assetTag = config.manualAssetTag.ifBlank { "Unassigned" }
+        // SECTION A: DEVICE IDENTIFICATION (honestly labeled via DeviceStatusManager)
+        val hwInfo = DeviceStatusManager(context).readHardwareIdentifiers(config)
+        val serialSource = hwInfo.serialSource
+        val effectiveSerial = hwInfo.effectiveSerial
+        val assetTag = hwInfo.assetTag
         rows.add(listOf("SECTION_A", "DEVICE_ID", config.deviceId, "ORGANIZATION", config.organizationName))
         rows.add(listOf("SECTION_A", "HARDWARE_SERIAL", effectiveSerial, "SOURCE", serialSource, "ASSET_TAG", assetTag))
         rows.add(listOf("SECTION_A", "MANUFACTURER", Build.MANUFACTURER, "MODEL", Build.MODEL, "ANDROID", "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"))

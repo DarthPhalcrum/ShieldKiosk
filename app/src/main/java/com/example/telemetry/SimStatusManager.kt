@@ -160,9 +160,28 @@ class SimStatusManager(
 
     fun markBootSessionStarted(graceDurationMs: Long = DEFAULT_BOOT_GRACE_WINDOW_MS) {
         val nowElapsed = runCatching { elapsedRealtimeProvider() }.getOrDefault(0L).coerceAtLeast(0L)
+        val bootCount = DeviceBaselineAndClockManager.queryBootCount(context.applicationContext)
         val prefs = context.applicationContext.getSharedPreferences(PREFS_SHUTDOWN, Context.MODE_PRIVATE)
         val editor = prefs.edit()
             .putLong(KEY_BOOT_GRACE_UNTIL_ELAPSED_MS, nowElapsed + graceDurationMs)
+            .putInt(KEY_BOOT_GRACE_BOOT_COUNT, bootCount)
+            .putBoolean(KEY_PENDING_BOOT_RECONCILIATION, true)
+        for (i in 0..3) {
+            editor.putBoolean("${KEY_SLOT_VERIFIED_PRESENT_BOOT_PREFIX}$i", false)
+        }
+        editor.apply()
+    }
+
+    private fun absorbDirectBootSignalIfPending() {
+        val dpSignalElapsed = consumeDirectBootSimSignal(context.applicationContext) ?: return
+        val nowElapsed = runCatching { elapsedRealtimeProvider() }.getOrDefault(dpSignalElapsed).coerceAtLeast(0L)
+        val bootCount = DeviceBaselineAndClockManager.queryBootCount(context.applicationContext)
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_SHUTDOWN, Context.MODE_PRIVATE)
+        val existingUntil = prefs.getLong(KEY_BOOT_GRACE_UNTIL_ELAPSED_MS, 0L)
+        val targetUntil = maxOf(existingUntil, maxOf(dpSignalElapsed, nowElapsed) + DEFAULT_BOOT_GRACE_WINDOW_MS)
+        val editor = prefs.edit()
+            .putLong(KEY_BOOT_GRACE_UNTIL_ELAPSED_MS, targetUntil)
+            .putInt(KEY_BOOT_GRACE_BOOT_COUNT, bootCount)
             .putBoolean(KEY_PENDING_BOOT_RECONCILIATION, true)
         for (i in 0..3) {
             editor.putBoolean("${KEY_SLOT_VERIFIED_PRESENT_BOOT_PREFIX}$i", false)
@@ -171,19 +190,23 @@ class SimStatusManager(
     }
 
     fun hasPendingBootAfterShutdown(): Boolean {
+        absorbDirectBootSignalIfPending()
         val prefs = context.applicationContext.getSharedPreferences(PREFS_SHUTDOWN, Context.MODE_PRIVATE)
         return prefs.getBoolean(KEY_PENDING_BOOT_AFTER_SHUTDOWN, false) ||
             prefs.getBoolean(KEY_PENDING_BOOT_RECONCILIATION, false)
     }
 
     fun isWithinBootSettlingGrace(): Boolean {
+        absorbDirectBootSignalIfPending()
         val nowElapsed = runCatching { elapsedRealtimeProvider() }.getOrDefault(0L)
+        val currentBootCount = DeviceBaselineAndClockManager.queryBootCount(context.applicationContext)
         val prefs = context.applicationContext.getSharedPreferences(PREFS_SHUTDOWN, Context.MODE_PRIVATE)
         val graceUntil = prefs.getLong(KEY_BOOT_GRACE_UNTIL_ELAPSED_MS, 0L)
+        val graceBootCount = prefs.getInt(KEY_BOOT_GRACE_BOOT_COUNT, 0)
         val pendingBoot = prefs.getBoolean(KEY_PENDING_BOOT_RECONCILIATION, false)
-        if (graceUntil > 0L) {
-            // If device elapsed clock is <= graceUntil (and didn't reset below 0), still settling
-            if (nowElapsed <= graceUntil) return true
+        val bootSessionMatches = graceBootCount <= 0 || currentBootCount <= 0 || graceBootCount == currentBootCount
+        if (graceUntil > 0L && bootSessionMatches && nowElapsed <= graceUntil) {
+            return true
         }
         return pendingBoot && nowElapsed < DEFAULT_BOOT_GRACE_WINDOW_MS
     }
@@ -256,7 +279,7 @@ class SimStatusManager(
         if (liveSlotObserver == null && !isBootCheck && !inBootGrace) {
             val suspectedLiveRemoval = rawSlots.any { slot ->
                 slot.simStateCode == TelephonyManager.SIM_STATE_ABSENT &&
-                    (dao.getLatestSimSnapshotForSlot(slot.slotIndex)?.isSimPresent == true)
+                    (dao.getLatestConfirmedPresenceSnapshotForSlot(slot.slotIndex)?.isSimPresent == true)
             }
             if (suspectedLiveRemoval) {
                 delay(1_500L)
@@ -275,6 +298,7 @@ class SimStatusManager(
             )
             val previous = dao.getLatestSimSnapshotForSlot(raw.slotIndex)
             val lastPresent = dao.getLastPresentSimSnapshotForSlot(raw.slotIndex)
+            val lastConfirmed = dao.getLatestConfirmedPresenceSnapshotForSlot(raw.slotIndex)
 
             if (previous == null) {
                 val baseline = raw.copy(
@@ -324,13 +348,24 @@ class SimStatusManager(
                 previous.observedAtMs
             }
 
-            // Distinguish PHYSICAL ABSENCE vs TEMPORARY UNAVAILABILITY (NOT_READY / UNKNOWN / Airplane Mode)
+            // Distinguish PHYSICAL ABSENCE vs TEMPORARY UNAVAILABILITY (NOT_READY / UNKNOWN / Airplane Mode).
+            // Consult the latest confirmed physical presence snapshot (READY/LOCKED vs ABSENT) so a
+            // transient NOT_READY observation never masks a genuine subsequent ABSENT removal, while
+            // an already-absent/empty slot transitioning NOT_READY -> ABSENT never false-alerts.
             val isExplicitlyAbsent = raw.simStateCode == TelephonyManager.SIM_STATE_ABSENT
             val isTemporarilyUnavailable = !raw.isSimPresent && !isExplicitlyAbsent
+            val wasConfirmedPresentBeforeAbsence = previous.isSimPresent ||
+                (previous.simStateCode != TelephonyManager.SIM_STATE_ABSENT && lastConfirmed?.isSimPresent == true)
+            val confirmedPrev = if (previous.isSimPresent) previous else (lastConfirmed ?: previous)
+            val confirmedPrevChangedAt = if (confirmedPrev.lastStateChangeAtMs > 0L) {
+                confirmedPrev.lastStateChangeAtMs
+            } else {
+                confirmedPrev.observedAtMs
+            }
 
             when {
                 // CASE 1: Physical SIM Removal (or transient ABSENT during early boot settling)
-                previous.isSimPresent && isExplicitlyAbsent -> {
+                wasConfirmedPresentBeforeAbsence && isExplicitlyAbsent -> {
                     // During the post-boot settling grace window before the slot has stabilized as PRESENT,
                     // an early SIM_STATE_CHANGED / subscription callback reporting ABSENT is treated as
                     // transient modem initialization—never as a confirmed powered-on SIM_REMOVED!
@@ -339,7 +374,7 @@ class SimStatusManager(
                             slotAvailability = AVAILABILITY_UNKNOWN,
                             slotStateClassification = SLOT_STATE_TEMPORARILY_UNAVAILABLE,
                             statusSeverity = "AMBER",
-                            lastStateChangeAtMs = prevChangedAt,
+                            lastStateChangeAtMs = confirmedPrevChangedAt,
                             lastCheckAtMs = nowMs
                         )
                         enrichedSlots.add(settlingSlot)
@@ -355,7 +390,7 @@ class SimStatusManager(
 
                     if (isBootCheck) {
                         // Phase 4: SIM absent upon device boot is classified as SECURITY_REVIEW / OFFLINE, NOT confirmed live removal!
-                        val summary = "SIM STATE UNKNOWN – DEVICE WAS OFFLINE. Previous SIM (${previous.carrierName}, ${previous.telecomProviderCategory}) absent on ${updatedSlot.slotLabel} following boot. Physical removal during offline period requires IT verification."
+                        val summary = "SIM STATE UNKNOWN – DEVICE WAS OFFLINE. Previous SIM (${confirmedPrev.carrierName}, ${confirmedPrev.telecomProviderCategory}) absent on ${updatedSlot.slotLabel} following boot. Physical removal during offline period requires IT verification."
                         val seq = auditLogManager.logEvent(
                             deviceId = deviceId,
                             eventType = AuditLogManager.EventTypes.SIM_STATE_UNKNOWN_OFFLINE,
@@ -367,30 +402,35 @@ class SimStatusManager(
                             eventCategory = AuditLogManager.Categories.SECURITY_REVIEW,
                             previousState = SLOT_STATE_PRESENT,
                             currentState = SLOT_STATE_EMPTY,
-                            lastKnownValidAtMs = prevChangedAt,
+                            lastKnownValidAtMs = confirmedPrevChangedAt,
                             confidenceStatus = CONFIDENCE_INFERRED
                         )
-                        dao.insertSecurityAlert(
-                            SecurityAlertEntity(
-                                alertUuid = UUID.randomUUID().toString(),
-                                deviceId = deviceId,
-                                alertType = AuditLogManager.EventTypes.SIM_STATE_UNKNOWN_OFFLINE,
-                                severity = "WARNING",
-                                title = "SIM State Unknown (Offline Period) (${updatedSlot.slotLabel})",
-                                details = summary,
-                                createdAtMs = nowMs,
-                                sourceAuditSequence = seq
+                        val existingOfflineForSlot = dao.getActiveAlertsByType(
+                            AuditLogManager.EventTypes.SIM_STATE_UNKNOWN_OFFLINE
+                        ).any { it.details.contains(updatedSlot.slotLabel) || it.title.contains(updatedSlot.slotLabel) }
+                        if (!existingOfflineForSlot) {
+                            dao.insertSecurityAlert(
+                                SecurityAlertEntity(
+                                    alertUuid = UUID.randomUUID().toString(),
+                                    deviceId = deviceId,
+                                    alertType = AuditLogManager.EventTypes.SIM_STATE_UNKNOWN_OFFLINE,
+                                    severity = "WARNING",
+                                    title = "SIM State Unknown (Offline Period) (${updatedSlot.slotLabel})",
+                                    details = summary,
+                                    createdAtMs = nowMs,
+                                    sourceAuditSequence = seq
+                                )
                             )
-                        )
+                        }
                         recordSimHistoryEvent(
                             deviceId = deviceId,
                             slot = updatedSlot,
                             eventType = AuditLogManager.EventTypes.SIM_STATE_UNKNOWN_OFFLINE,
-                            prevIdentity = buildPreviousIdentitySummary(previous),
+                            prevIdentity = buildPreviousIdentitySummary(confirmedPrev),
                             newIdentity = "EMPTY / NO SIM PRESENT (Post-Boot)",
-                            prevProvider = previous.telecomProviderCategory,
+                            prevProvider = confirmedPrev.telecomProviderCategory,
                             newProvider = "None",
-                            prevPhone = previous.phoneNumberLabel,
+                            prevPhone = confirmedPrev.phoneNumberLabel,
                             newPhone = PHONE_UNAVAILABLE_TEXT,
                             nowMs = nowMs,
                             detectionMethod = detectionMethod,
@@ -404,8 +444,8 @@ class SimStatusManager(
                         val reportText = buildString {
                             append("CONFIRMED SIM REMOVAL – DEVICE POWERED ON. Physical SIM removal detected on ${updatedSlot.slotLabel} via $detectionMethod ($confidence). ")
                             append("Current: ${updatedSlot.slotAvailability} (${updatedSlot.simStateLabel}). ")
-                            append("Previous SIM: Provider=${previous.telecomProviderCategory} (${previous.carrierName}), ")
-                            append("SubID=${previous.subscriptionIdLabel}, Phone=${previous.phoneNumberLabel}, ICCID=${previous.simIdentifierLabel}.")
+                            append("Previous SIM: Provider=${confirmedPrev.telecomProviderCategory} (${confirmedPrev.carrierName}), ")
+                            append("SubID=${confirmedPrev.subscriptionIdLabel}, Phone=${confirmedPrev.phoneNumberLabel}, ICCID=${confirmedPrev.simIdentifierLabel}.")
                         }
                         val seq = auditLogManager.logEvent(
                             deviceId = deviceId,
@@ -418,7 +458,7 @@ class SimStatusManager(
                             eventCategory = AuditLogManager.Categories.CONFIRMED_SECURITY_EVENT,
                             previousState = SLOT_STATE_PRESENT,
                             currentState = SLOT_STATE_EMPTY,
-                            lastKnownValidAtMs = prevChangedAt,
+                            lastKnownValidAtMs = confirmedPrevChangedAt,
                             confidenceStatus = confidence
                         )
                         dao.insertSecurityAlert(
@@ -437,11 +477,11 @@ class SimStatusManager(
                             deviceId = deviceId,
                             slot = updatedSlot,
                             eventType = AuditLogManager.EventTypes.SIM_REMOVED,
-                            prevIdentity = buildPreviousIdentitySummary(previous),
+                            prevIdentity = buildPreviousIdentitySummary(confirmedPrev),
                             newIdentity = "EMPTY / NO SIM PRESENT",
-                            prevProvider = previous.telecomProviderCategory,
+                            prevProvider = confirmedPrev.telecomProviderCategory,
                             newProvider = "None",
-                            prevPhone = previous.phoneNumberLabel,
+                            prevPhone = confirmedPrev.phoneNumberLabel,
                             newPhone = PHONE_UNAVAILABLE_TEXT,
                             nowMs = nowMs,
                             detectionMethod = detectionMethod,
@@ -513,7 +553,7 @@ class SimStatusManager(
                         lastStateChangeAtMs = prevChangedAt,
                         lastCheckAtMs = nowMs
                     )
-                    saveSnapshot(updatedSlot, prevChangedAt, nowMs)
+                    saveSnapshot(updatedSlot, nowMs = nowMs, lastChangeMs = prevChangedAt)
                     val summary = "NORMAL DEVICE RESTART – SIM IDENTITY UNCHANGED. ${raw.slotLabel} (${raw.telecomProviderCategory} / ${raw.carrierName}) confirmed intact following device reboot."
                     auditLogManager.logEvent(
                         deviceId = deviceId,
@@ -616,12 +656,12 @@ class SimStatusManager(
                 // CASE 5: Empty slot receives first SIM (SIM INSERTION, NOT replacement) OR temporarily unavailable / post-boot SIM recovers
                 !previous.isSimPresent && raw.isSimPresent -> {
                     markSlotVerifiedPresentThisBoot(raw.slotIndex, true)
-                    val openOfflineAlert = dao.getActiveAlertByType(AuditLogManager.EventTypes.SIM_STATE_UNKNOWN_OFFLINE)
-                        ?.takeIf { it.details.contains(raw.slotLabel) || it.title.contains(raw.slotLabel) }
+                    val openOfflineAlerts = dao.getActiveAlertsByType(AuditLogManager.EventTypes.SIM_STATE_UNKNOWN_OFFLINE)
+                        .filter { it.details.contains(raw.slotLabel) || it.title.contains(raw.slotLabel) }
                     val sameSimRecovered = lastPresent != null && !hasSubscriptionChanged(lastPresent, raw)
                     val wasOnlyTemporarilyUnavailable = sameSimRecovered && (
                         previous.simStateCode != TelephonyManager.SIM_STATE_ABSENT ||
-                            openOfflineAlert != null ||
+                            openOfflineAlerts.isNotEmpty() ||
                             inBootGrace ||
                             isBootCheck
                         )
@@ -665,13 +705,15 @@ class SimStatusManager(
                         lastKnownValidAtMs = prevChangedAt,
                         confidenceStatus = CONFIDENCE_CONFIRMED
                     )
-                    if (wasOnlyTemporarilyUnavailable && openOfflineAlert != null) {
-                        dao.markAlertResolvedWithAuditLink(
-                            alertId = openOfflineAlert.id,
-                            resolvedAtMs = nowMs,
-                            notes = "Auto-reconciled: Exact same SIM (${updatedSlot.telecomProviderCategory} / ${updatedSlot.subscriptionIdLabel}) confirmed intact after modem initialization.",
-                            resolutionAuditSeq = seq
-                        )
+                    if (wasOnlyTemporarilyUnavailable && openOfflineAlerts.isNotEmpty()) {
+                        openOfflineAlerts.forEach { openAlert ->
+                            dao.markAlertResolvedWithAuditLink(
+                                alertId = openAlert.id,
+                                resolvedAtMs = nowMs,
+                                notes = "Auto-reconciled: Exact same SIM (${updatedSlot.telecomProviderCategory} / ${updatedSlot.subscriptionIdLabel}) confirmed intact after modem initialization.",
+                                resolutionAuditSeq = seq
+                            )
+                        }
                     }
                     if (!wasOnlyTemporarilyUnavailable) {
                         dao.insertSecurityAlert(
@@ -769,6 +811,7 @@ class SimStatusManager(
                 else -> {
                     if (raw.isSimPresent) {
                         markSlotVerifiedPresentThisBoot(raw.slotIndex, true)
+                        autoResolveTransientOfflineAlertsForSlot(deviceId, raw, nowMs)
                     }
                     enrichedSlots.add(
                         raw.copy(
@@ -831,53 +874,85 @@ class SimStatusManager(
         slot: ObservedSimSlot,
         nowMs: Long
     ) {
-        val openOfflineAlert = dao.getActiveAlertByType(AuditLogManager.EventTypes.SIM_STATE_UNKNOWN_OFFLINE)
-            ?.takeIf { it.details.contains(slot.slotLabel) || it.title.contains(slot.slotLabel) }
-            ?: return
+        val openOfflineAlerts = dao.getActiveAlertsByType(AuditLogManager.EventTypes.SIM_STATE_UNKNOWN_OFFLINE)
+            .filter { it.details.contains(slot.slotLabel) || it.title.contains(slot.slotLabel) }
+        if (openOfflineAlerts.isEmpty()) return
         val seq = auditLogManager.logEvent(
             deviceId = deviceId,
             eventType = AuditLogManager.EventTypes.SIM_BECAME_READY,
-            summary = "${slot.slotLabel} confirmed intact (${slot.telecomProviderCategory} / ${slot.carrierName}); auto-resolved prior offline absence alert.",
+            summary = "${slot.slotLabel} confirmed intact (${slot.telecomProviderCategory} / ${slot.carrierName}); auto-resolved ${openOfflineAlerts.size} prior offline absence alert(s).",
             simSlot = slot.slotLabel,
             relatedService = "SimStatusManager",
             requiresItReview = false,
             isCriticalSecurityEvent = false,
             eventCategory = AuditLogManager.Categories.OPERATIONAL
         )
-        dao.markAlertResolvedWithAuditLink(
-            alertId = openOfflineAlert.id,
-            resolvedAtMs = nowMs,
-            notes = "Auto-reconciled: Same SIM confirmed intact on ${slot.slotLabel}.",
-            resolutionAuditSeq = seq
-        )
+        openOfflineAlerts.forEach { openOfflineAlert ->
+            dao.markAlertResolvedWithAuditLink(
+                alertId = openOfflineAlert.id,
+                resolvedAtMs = nowMs,
+                notes = "Auto-reconciled: Same SIM confirmed intact on ${slot.slotLabel}.",
+                resolutionAuditSeq = seq
+            )
+        }
     }
 
-    private fun hasSubscriptionChanged(
+    internal fun hasSubscriptionChanged(
         previous: SimStateSnapshotEntity,
         current: ObservedSimSlot
     ): Boolean {
-        val prevSubKnown = previous.subscriptionIdLabel.startsWith("Sub#")
-        val currSubKnown = current.subscriptionIdLabel.startsWith("Sub#")
-        if (prevSubKnown && currSubKnown && previous.subscriptionIdLabel != current.subscriptionIdLabel) {
-            return true
-        }
-
+        // 1. Hardware ICCID is the strongest immutable physical SIM identity when available.
         val prevIccKnown = isFieldMeaningful(previous.simIdentifierLabel)
         val currIccKnown = isFieldMeaningful(current.simIdentifierLabel)
-        if (prevIccKnown && currIccKnown && previous.simIdentifierLabel != current.simIdentifierLabel) {
-            return true
+        if (prevIccKnown && currIccKnown) {
+            return !previous.simIdentifierLabel.trim().equals(current.simIdentifierLabel.trim(), ignoreCase = true)
         }
 
+        // 2. Android SubscriptionManager subscriptionId is keyed by ICCID in telephony.db and persists across reboots.
+        // If both SubIDs match, it is the same physical SIM even if carrier display string or MSISDN formatting fluctuates during boot!
+        val prevSubKnown = previous.subscriptionIdLabel.startsWith("Sub#")
+        val currSubKnown = current.subscriptionIdLabel.startsWith("Sub#")
+        if (prevSubKnown && currSubKnown) {
+            return previous.subscriptionIdLabel != current.subscriptionIdLabel
+        }
+
+        // 3. Fallback: compare normalized MSISDN digits when neither ICCID nor SubID confirmed identity.
         val prevPhoneKnown = isFieldMeaningful(previous.phoneNumberLabel)
         val currPhoneKnown = isFieldMeaningful(current.phoneNumberLabel)
-        if (prevPhoneKnown && currPhoneKnown && previous.phoneNumberLabel != current.phoneNumberLabel) {
-            return true
+        if (prevPhoneKnown && currPhoneKnown) {
+            val prevNorm = normalizePhoneForComparison(previous.phoneNumberLabel)
+            val currNorm = normalizePhoneForComparison(current.phoneNumberLabel)
+            if (prevNorm.isNotEmpty() && currNorm.isNotEmpty() && prevNorm != currNorm) {
+                return true
+            }
+            if (prevNorm.isNotEmpty() && prevNorm == currNorm) {
+                return false
+            }
         }
 
+        // 4. Last-resort carrier comparison: ignore transient boot/RIL placeholder strings and
+        //    treat equivalent known provider categories (e.g. "Econet" vs "Econet Wireless") as identical.
         val prevCarrierKnown = isCarrierMeaningful(previous.carrierName)
         val currCarrierKnown = isCarrierMeaningful(current.carrierName)
-        return prevCarrierKnown && currCarrierKnown &&
-            !previous.carrierName.equals(current.carrierName, ignoreCase = true)
+        if (!prevCarrierKnown || !currCarrierKnown) return false
+
+        val prevCategory = classifyTelecomProvider(
+            previous.carrierName,
+            previous.networkOperatorName,
+            previous.operatorMccMnc
+        )
+        val currCategory = current.telecomProviderCategory.ifBlank {
+            classifyTelecomProvider(current.carrierName, current.networkOperatorName, current.operatorMccMnc)
+        }
+        if (prevCategory in KNOWN_REGIONAL_PROVIDERS && prevCategory == currCategory) {
+            return false
+        }
+        return !previous.carrierName.trim().equals(current.carrierName.trim(), ignoreCase = true)
+    }
+
+    private fun normalizePhoneForComparison(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        return if (digits.length >= 9) digits.takeLast(9) else digits
     }
 
     private fun determineReplacementConfidence(
@@ -889,7 +964,7 @@ class SimStatusManager(
             previous.subscriptionIdLabel != current.subscriptionIdLabel
         val iccConfirmed = isFieldMeaningful(previous.simIdentifierLabel) &&
             isFieldMeaningful(current.simIdentifierLabel) &&
-            previous.simIdentifierLabel != current.simIdentifierLabel
+            !previous.simIdentifierLabel.trim().equals(current.simIdentifierLabel.trim(), ignoreCase = true)
         return if (subConfirmed || iccConfirmed) CONFIDENCE_CONFIRMED else CONFIDENCE_INFERRED
     }
 
@@ -904,8 +979,14 @@ class SimStatusManager(
 
     private fun isCarrierMeaningful(value: String): Boolean {
         if (!isFieldMeaningful(value)) return false
-        return !value.equals("No SIM Card", ignoreCase = true) &&
-            !value.equals("Unknown", ignoreCase = true)
+        val lower = value.trim().lowercase()
+        return lower != "no sim card" &&
+            lower != "unknown" &&
+            !lower.contains("no service") &&
+            !lower.contains("emergency") &&
+            !lower.contains("searching") &&
+            !lower.contains("limited service") &&
+            !lower.matches(Regex("^(sim|card|slot)\\s*[0-9]+$"))
     }
 
     private fun buildSimIdentitySummary(slot: ObservedSimSlot): String {
@@ -1059,8 +1140,7 @@ class SimStatusManager(
             retrieved.add("SimState")
 
             val subInfo = activeSubsBySlot[slotIndex]
-            val present = simState != TelephonyManager.SIM_STATE_ABSENT &&
-                simState != TelephonyManager.SIM_STATE_UNKNOWN || subInfo != null
+            val present = isSimPhysicallyPresentState(simState, subInfo != null)
 
             val availability = when {
                 present -> AVAILABILITY_PRESENT
@@ -1280,12 +1360,73 @@ class SimStatusManager(
 
     companion object {
         const val PREFS_SHUTDOWN = "shield_kiosk_shutdown_state"
+        private const val PREFS_DIRECT_BOOT_SIM_SIGNAL = "shield_kiosk_dp_sim_boot"
+        private const val KEY_DP_SIM_BOOT_PENDING = "dp_sim_boot_pending"
+        private const val KEY_DP_SIM_BOOT_ELAPSED_MS = "dp_sim_boot_elapsed_ms"
         const val KEY_IS_SHUTTING_DOWN = "is_device_shutting_down"
         const val KEY_PENDING_BOOT_AFTER_SHUTDOWN = "pending_boot_after_shutdown"
         const val KEY_PENDING_BOOT_RECONCILIATION = "pending_boot_reconciliation"
         const val KEY_BOOT_GRACE_UNTIL_ELAPSED_MS = "boot_grace_until_elapsed_ms"
+        const val KEY_BOOT_GRACE_BOOT_COUNT = "boot_grace_boot_count"
         const val KEY_SLOT_VERIFIED_PRESENT_BOOT_PREFIX = "slot_verified_present_boot_"
-        const val DEFAULT_BOOT_GRACE_WINDOW_MS = 45_000L
+        const val DEFAULT_BOOT_GRACE_WINDOW_MS = DeviceBaselineAndClockManager.BOOT_SETTLING_GRACE_MS
+        private val KNOWN_REGIONAL_PROVIDERS = setOf("Econet", "NetOne", "Telecel")
+
+        /**
+         * Determines whether a slot's hardware state confirms a physical SIM is present.
+         * Crucially excludes transient boot states (`SIM_STATE_NOT_READY`, `SIM_STATE_UNKNOWN`)
+         * when no active `SubscriptionInfo` exists, preventing empty dual-SIM slots from falsely
+         * registering as present during startup and subsequently alerting as removed.
+         */
+        fun isSimPhysicallyPresentState(simStateCode: Int, hasSubscriptionInfo: Boolean): Boolean {
+            if (hasSubscriptionInfo) return true
+            return simStateCode == TelephonyManager.SIM_STATE_READY ||
+                simStateCode == TelephonyManager.SIM_STATE_PIN_REQUIRED ||
+                simStateCode == TelephonyManager.SIM_STATE_PUK_REQUIRED ||
+                simStateCode == TelephonyManager.SIM_STATE_NETWORK_LOCKED
+        }
+
+        /**
+         * Direct-Boot safe synchronous boot marker called from `SystemEventBroadcastReceiver` on
+         * `LOCKED_BOOT_COMPLETED` / `BOOT_COMPLETED` before CE storage may be unlocked.
+         */
+        fun markDirectBootSimSignalSynchronously(
+            context: Context,
+            elapsedMs: Long = runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
+        ) {
+            val storageCtx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                context.applicationContext.createDeviceProtectedStorageContext()
+            } else {
+                context.applicationContext
+            }
+            runCatching {
+                storageCtx.getSharedPreferences(PREFS_DIRECT_BOOT_SIM_SIGNAL, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_DP_SIM_BOOT_PENDING, true)
+                    .putLong(KEY_DP_SIM_BOOT_ELAPSED_MS, elapsedMs.coerceAtLeast(0L))
+                    .commit()
+            }
+        }
+
+        private fun consumeDirectBootSimSignal(context: Context): Long? {
+            val storageCtx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                context.applicationContext.createDeviceProtectedStorageContext()
+            } else {
+                context.applicationContext
+            }
+            return runCatching {
+                val dpPrefs = storageCtx.getSharedPreferences(PREFS_DIRECT_BOOT_SIM_SIGNAL, Context.MODE_PRIVATE)
+                if (!dpPrefs.getBoolean(KEY_DP_SIM_BOOT_PENDING, false)) {
+                    null
+                } else {
+                    val elapsed = dpPrefs.getLong(KEY_DP_SIM_BOOT_ELAPSED_MS, 0L)
+                    dpPrefs.edit()
+                        .putBoolean(KEY_DP_SIM_BOOT_PENDING, false)
+                        .apply()
+                    elapsed
+                }
+            }.getOrNull()
+        }
         const val KEY_SHUTDOWN_TIME_MS = "shutdown_timestamp_ms"
         const val KEY_SHUTDOWN_DEVICE_ID = "shutdown_device_id"
         const val KEY_SHUTDOWN_SLOT_COUNT = "shutdown_slot_count"

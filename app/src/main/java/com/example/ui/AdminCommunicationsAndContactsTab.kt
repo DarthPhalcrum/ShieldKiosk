@@ -253,7 +253,12 @@ private fun AdminContactManagementSection(
 
         if (categories.size > 1) {
             item {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     categories.forEach { cat ->
                         FilterChip(
                             selected = categoryFilter == cat,
@@ -476,8 +481,8 @@ private fun AdminCommunicationAuditSection(
     var typeFilter by rememberSaveable { mutableStateOf("ALL") } // ALL, CALL, SMS
     var searchQuery by rememberSaveable { mutableStateOf("") }
 
-    val now = System.currentTimeMillis()
-    val periodStartMs = remember(periodFilter, now) {
+    val periodStartMs = remember(periodFilter, logs.size) {
+        val now = System.currentTimeMillis()
         when (periodFilter) {
             "TODAY" -> now - 24 * 3600 * 1000L
             "WEEK" -> now - 7 * 24 * 3600 * 1000L
@@ -697,8 +702,8 @@ private fun AdminSimRegistrationAndPolicySection(
     onRegisterSim: (slotIndex: Int, slotLabel: String, registeredNumber: String, notes: String) -> Unit
 ) {
     val roles = LocalKioskRoleColors.current
-    var homePrefix by rememberSaveable { mutableStateOf(config.homeCountryDialCode) }
-    var allowIntl by rememberSaveable { mutableStateOf(config.allowInternationalCalls) }
+    var homePrefix by rememberSaveable(config.homeCountryDialCode) { mutableStateOf(config.homeCountryDialCode) }
+    var allowIntl by rememberSaveable(config.allowInternationalCalls) { mutableStateOf(config.allowInternationalCalls) }
     var allowManual by rememberSaveable(config.allowManualDestinationNumbers) { mutableStateOf(config.allowManualDestinationNumbers) }
 
     var selectedSlotIndex by rememberSaveable { mutableIntStateOf(0) }

@@ -1360,11 +1360,11 @@ class KioskPolicyManager(private val context: Context) {
      * Note: If strict Layer 3 Enterprise LockTask is active, Android Settings cannot open inside
      * LockTask by design; Layer 1+2 normal kiosk mode opens App Info immediately.
      */
-    fun openApprovedAppInfo(
+    fun prepareApprovedAppInfoIntent(
         packageName: String,
         config: PolicyConfigEntity,
         callerContext: Context = appContext
-    ): Result<Unit> {
+    ): Result<Intent> {
         if (config.isDeviceRetired) {
             return Result.failure(IllegalStateException("Device has been permanently retired by IT."))
         }
@@ -1395,7 +1395,16 @@ class KioskPolicyManager(private val context: Context) {
             runCatching { callerContext.stopLockTask() }
         }
 
-        val appInfoIntent = buildApprovedAppInfoIntent(packageName)
+        return Result.success(buildApprovedAppInfoIntent(packageName))
+    }
+
+    fun openApprovedAppInfo(
+        packageName: String,
+        config: PolicyConfigEntity,
+        callerContext: Context = appContext
+    ): Result<Unit> {
+        val intentResult = prepareApprovedAppInfoIntent(packageName, config, callerContext)
+        val appInfoIntent = intentResult.getOrElse { return Result.failure(it) }
         return runCatching {
             if (callerContext is Activity) {
                 callerContext.startActivity(appInfoIntent)

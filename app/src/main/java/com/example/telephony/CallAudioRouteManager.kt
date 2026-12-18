@@ -8,6 +8,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
 import android.util.Log
+import androidx.core.content.ContextCompat
 
 /**
  * WHAT THIS CLASS DOES (EXPLAINED FOR A BEGINNER):
@@ -23,10 +24,20 @@ import android.util.Log
  * 5. **Audio Focus Management**: Safely manages `AudioManager` mode (`MODE_IN_COMMUNICATION` vs
  *    `MODE_NORMAL`) and relinquishes focus when external dialer or VoIP apps take over.
  */
-class CallAudioRouteManager(private val context: Context) {
+class CallAudioRouteManager internal constructor(
+    private val context: Context,
+    private val audioManager: AudioManager?,
+    private val readMicMute: (AudioManager) -> Boolean,
+    private val writeMicMute: (AudioManager, Boolean) -> Unit
+) {
+    constructor(context: Context) : this(
+        context = context,
+        audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager,
+        readMicMute = { it.isMicrophoneMute },
+        writeMicMute = { am, muted -> am.isMicrophoneMute = muted }
+    )
 
     private val appContext = context.applicationContext
-    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
     enum class AudioRoute {
         EARPIECE,
@@ -68,7 +79,12 @@ class CallAudioRouteManager(private val context: Context) {
         if (headsetReceiverRegistered) return
         runCatching {
             val filter = IntentFilter(Intent.ACTION_HEADSET_PLUG)
-            appContext.registerReceiver(headsetReceiver, filter)
+            ContextCompat.registerReceiver(
+                appContext,
+                headsetReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
             headsetReceiverRegistered = true
         }.onFailure {
             Log.w("CallAudioRoute", "Failed to register headset plug receiver: ${it.message}")
@@ -147,11 +163,13 @@ class CallAudioRouteManager(private val context: Context) {
     fun ensureMicrophoneUnmuted(): Boolean {
         val am = audioManager ?: return false
         return runCatching {
-            if (am.isMicrophoneMute) {
-                am.isMicrophoneMute = false
+            if (readMicMute(am)) {
+                writeMicMute(am, false)
             }
-            !am.isMicrophoneMute
-        }.getOrDefault(true)
+            !readMicMute(am)
+        }.onFailure {
+            Log.w("CallAudioRoute", "Failed to verify/unmute microphone: ${it.message}")
+        }.getOrDefault(false)
     }
 
     /**

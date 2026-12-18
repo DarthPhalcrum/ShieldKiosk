@@ -173,11 +173,26 @@ class DeviceBaselineAndClockManager(
      */
     fun markSystemBootBroadcastReceived() {
         val nowElapsed = runCatching { elapsedRealtimeProvider() }.getOrDefault(0L).coerceAtLeast(0L)
+        val bootCount = runCatching { bootCountProvider() }.getOrDefault(0)
         prefs.edit()
             .putBoolean(KEY_PENDING_BOOT_SIGNAL, true)
             .putLong(KEY_BOOT_GRACE_UNTIL_ELAPSED_MS, nowElapsed + BOOT_SETTLING_GRACE_MS)
+            .putInt(KEY_BOOT_GRACE_BOOT_COUNT, bootCount)
             .apply()
         simStatusManager.markBootSessionStarted()
+    }
+
+    private fun absorbDirectBootClockSignalIfPending() {
+        val dpSignalElapsed = consumeDirectBootClockSignal(appContext) ?: return
+        val nowElapsed = runCatching { elapsedRealtimeProvider() }.getOrDefault(dpSignalElapsed).coerceAtLeast(0L)
+        val bootCount = runCatching { bootCountProvider() }.getOrDefault(0)
+        val existingUntil = prefs.getLong(KEY_BOOT_GRACE_UNTIL_ELAPSED_MS, 0L)
+        val targetUntil = maxOf(existingUntil, maxOf(dpSignalElapsed, nowElapsed) + BOOT_SETTLING_GRACE_MS)
+        prefs.edit()
+            .putBoolean(KEY_PENDING_BOOT_SIGNAL, true)
+            .putLong(KEY_BOOT_GRACE_UNTIL_ELAPSED_MS, targetUntil)
+            .putInt(KEY_BOOT_GRACE_BOOT_COUNT, bootCount)
+            .apply()
     }
 
     /**
@@ -192,6 +207,7 @@ class DeviceBaselineAndClockManager(
         isBootEvent: Boolean
     ): StartupReconciliationResult = withContext(Dispatchers.IO) {
         val cleanDeviceId = deviceId.ifBlank { "TPS1248" }
+        absorbDirectBootClockSignalIfPending()
         val preExisting = dao.getDeviceBaselineOnce()
         val nowElapsedPre = elapsedRealtimeProvider()
         val nowBootPre = bootCountProvider()
@@ -207,6 +223,7 @@ class DeviceBaselineAndClockManager(
             prefs.edit()
                 .putBoolean(KEY_PENDING_BOOT_SIGNAL, false)
                 .putLong(KEY_BOOT_GRACE_UNTIL_ELAPSED_MS, nowElapsedPre.coerceAtLeast(0L) + BOOT_SETTLING_GRACE_MS)
+                .putInt(KEY_BOOT_GRACE_BOOT_COUNT, nowBootPre)
                 .apply()
             if (!simStatusManager.isWithinBootSettlingGrace()) {
                 simStatusManager.markBootSessionStarted()
@@ -311,6 +328,7 @@ class DeviceBaselineAndClockManager(
         }
 
         mutex.withLock {
+            absorbDirectBootClockSignalIfPending()
             val nowWallMs = wallTimeProvider()
             val nowElapsedMs = elapsedRealtimeProvider()
             val nowTzId = timezoneIdProvider()
@@ -351,10 +369,12 @@ class DeviceBaselineAndClockManager(
             val elapsedDelta = if (nowElapsedMs >= prevElapsedMs) nowElapsedMs - prevElapsedMs else 0L
             val driftMs = abs(wallDelta - elapsedDelta)
             val bootGraceUntil = prefs.getLong(KEY_BOOT_GRACE_UNTIL_ELAPSED_MS, 0L)
+            val bootGraceBootCount = prefs.getInt(KEY_BOOT_GRACE_BOOT_COUNT, 0)
             val pendingBootSignal = prefs.getBoolean(KEY_PENDING_BOOT_SIGNAL, false)
+            val graceSessionMatches = bootGraceBootCount <= 0 || bootCount <= 0 || bootGraceBootCount == bootCount
             val inPostBootGrace = bootGraceUntil > 0L &&
-                nowElapsedMs <= bootGraceUntil &&
-                nowElapsedMs + 2_000L >= prevElapsedMs
+                graceSessionMatches &&
+                nowElapsedMs <= bootGraceUntil
             val rebootOccurred = pendingBootSignal ||
                 simStatusManager.hasPendingBootAfterShutdown() ||
                 (bootCount > prevBootCount && prevBootCount > 0) ||
@@ -362,14 +382,32 @@ class DeviceBaselineAndClockManager(
                 nowElapsedMs < 120_000L
             val isRebootOrSettling = rebootOccurred || inPostBootGrace
 
-            if (pendingBootSignal) {
-                prefs.edit().putBoolean(KEY_PENDING_BOOT_SIGNAL, false).apply()
+            // Anchor post-boot settling grace whenever a reboot is detected so subsequent
+            // boot-window broadcasts (e.g., TIME_SET followed by delayed NITZ TIMEZONE_CHANGED)
+            // remain protected even after prevElapsedMs / prevBootCount are updated!
+            if (rebootOccurred) {
+                val anchoredGraceUntil = if (graceSessionMatches) {
+                    maxOf(bootGraceUntil, nowElapsedMs.coerceAtLeast(0L) + BOOT_SETTLING_GRACE_MS)
+                } else {
+                    nowElapsedMs.coerceAtLeast(0L) + BOOT_SETTLING_GRACE_MS
+                }
+                prefs.edit()
+                    .putBoolean(KEY_PENDING_BOOT_SIGNAL, false)
+                    .putLong(KEY_BOOT_GRACE_UNTIL_ELAPSED_MS, anchoredGraceUntil)
+                    .putInt(KEY_BOOT_GRACE_BOOT_COUNT, bootCount)
+                    .apply()
             }
+
+            val equivalentTimezone = areTimezonesEquivalent(prevTzId, nowTzId, nowWallMs)
+            val settledBackToBaseline = isRebootOrSettling &&
+                isUtcOrGmtTimezone(prevTzId) &&
+                existing.baselineTimezoneId.isNotBlank() &&
+                areTimezonesEquivalent(nowTzId, existing.baselineTimezoneId, nowWallMs)
 
             val result: ClockEvaluationResult = when {
                 action == Intent.ACTION_TIMEZONE_CHANGED -> {
                     when {
-                        isRebootOrSettling && !autoTzOn && nowTzId != prevTzId -> {
+                        (isRebootOrSettling || settledBackToBaseline) && !autoTzOn && !equivalentTimezone -> {
                             auditLogManager.logEvent(
                                 deviceId = cleanDeviceId,
                                 eventType = AuditLogManager.EventTypes.NORMAL_REBOOT_CLOCK_RECONCILIATION,
@@ -396,11 +434,11 @@ class DeviceBaselineAndClockManager(
                             )
                         }
 
-                        autoTzOn || nowTzId == prevTzId || isRebootOrSettling -> {
+                        autoTzOn || equivalentTimezone || isRebootOrSettling || settledBackToBaseline -> {
                             auditLogManager.logEvent(
                                 deviceId = cleanDeviceId,
                                 eventType = AuditLogManager.EventTypes.AUTOMATIC_TIMEZONE_ADJUSTMENT,
-                                summary = "Automatic timezone update ($prevTzId -> $nowTzId, AUTO_TIME_ZONE=$autoTzOn).",
+                                summary = "Automatic or equivalent-offset timezone update ($prevTzId -> $nowTzId, AUTO_TIME_ZONE=$autoTzOn, equivalentOffset=$equivalentTimezone).",
                                 eventSource = "SystemClockObserver",
                                 simSlot = "SYSTEM",
                                 relatedService = "ClockMonitor",
@@ -714,10 +752,13 @@ class DeviceBaselineAndClockManager(
         if (simStatusManager.liveSlotObserver != null) {
             return slots
         }
-        // On real hardware (dual-SIM or older chipsets), wait briefly if ANY slot is still UNKNOWN/NOT_READY
-        // OR if a slot that previously held a SIM card still reports !isSimPresent right after boot!
+        // On real hardware (dual-SIM or older MediaTek/Unisoc chipsets), wait up to 15s on boot
+        // (or 3.6s outside boot) if ANY slot is still UNKNOWN/NOT_READY OR if a previously present
+        // SIM has not yet completed modem initialization.
+        val maxAttempts = if (isBootOrStartup) 20 else 6
+        val stepDelayMs = if (isBootOrStartup) 750L else 600L
         var attempts = 0
-        while (attempts < 6 && slots.isNotEmpty()) {
+        while (attempts < maxAttempts && slots.isNotEmpty()) {
             val modemStillInitializing = slots.any {
                 it.slotStateClassification == SimStatusManager.SLOT_STATE_UNKNOWN ||
                     it.slotStateClassification == SimStatusManager.SLOT_STATE_NOT_READY
@@ -733,7 +774,7 @@ class DeviceBaselineAndClockManager(
             if (!modemStillInitializing && !previouslyPresentMissingOnBoot) {
                 break
             }
-            delay(600L)
+            delay(stepDelayMs)
             slots = simStatusManager.inspectRawHardwareSlotsSnapshot()
             attempts++
         }
@@ -759,6 +800,9 @@ class DeviceBaselineAndClockManager(
 
     companion object {
         private const val PREFS_NAME = "shield_baseline_clock_prefs"
+        private const val PREFS_DIRECT_BOOT_CLOCK_SIGNAL = "shield_baseline_dp_clock_boot"
+        private const val KEY_DP_CLOCK_BOOT_PENDING = "dp_clock_boot_pending"
+        private const val KEY_DP_CLOCK_BOOT_ELAPSED_MS = "dp_clock_boot_elapsed_ms"
         private const val KEY_LAST_WALL_MS = "last_wall_ms"
         private const val KEY_LAST_ELAPSED_MS = "last_elapsed_ms"
         private const val KEY_LAST_TZ_ID = "last_tz_id"
@@ -770,9 +814,74 @@ class DeviceBaselineAndClockManager(
         private const val KEY_LAST_BOOT_RECONCILED_ELAPSED_MS = "last_boot_reconciled_elapsed_ms"
         private const val KEY_PENDING_BOOT_SIGNAL = "pending_boot_signal"
         private const val KEY_BOOT_GRACE_UNTIL_ELAPSED_MS = "boot_grace_until_elapsed_ms"
+        private const val KEY_BOOT_GRACE_BOOT_COUNT = "boot_grace_boot_count"
 
         const val SIGNIFICANT_MANUAL_DRIFT_MS = 120_000L // 2 minutes
         const val BOOT_SETTLING_GRACE_MS = 180_000L // 3-minute post-reboot RTC/NITZ/timezone settling window
+
+        /**
+         * Direct-Boot safe synchronous boot marker called from `SystemEventBroadcastReceiver` on
+         * `LOCKED_BOOT_COMPLETED` / `BOOT_COMPLETED` before CE storage may be unlocked.
+         */
+        fun markDirectBootClockSignalSynchronously(
+            context: Context,
+            elapsedMs: Long = runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
+        ) {
+            val storageCtx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                context.applicationContext.createDeviceProtectedStorageContext()
+            } else {
+                context.applicationContext
+            }
+            runCatching {
+                storageCtx.getSharedPreferences(PREFS_DIRECT_BOOT_CLOCK_SIGNAL, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_DP_CLOCK_BOOT_PENDING, true)
+                    .putLong(KEY_DP_CLOCK_BOOT_ELAPSED_MS, elapsedMs.coerceAtLeast(0L))
+                    .commit()
+            }
+        }
+
+        private fun consumeDirectBootClockSignal(context: Context): Long? {
+            val storageCtx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                context.applicationContext.createDeviceProtectedStorageContext()
+            } else {
+                context.applicationContext
+            }
+            return runCatching {
+                val dpPrefs = storageCtx.getSharedPreferences(PREFS_DIRECT_BOOT_CLOCK_SIGNAL, Context.MODE_PRIVATE)
+                if (!dpPrefs.getBoolean(KEY_DP_CLOCK_BOOT_PENDING, false)) {
+                    null
+                } else {
+                    val elapsed = dpPrefs.getLong(KEY_DP_CLOCK_BOOT_ELAPSED_MS, 0L)
+                    dpPrefs.edit()
+                        .putBoolean(KEY_DP_CLOCK_BOOT_PENDING, false)
+                        .apply()
+                    elapsed
+                }
+            }.getOrNull()
+        }
+
+        /**
+         * Returns true when two timezone IDs produce identical UTC offsets and DST rules at the
+         * given instant (e.g., `Africa/Harare`, `Africa/Maputo`, `Africa/Johannesburg`, `GMT+02:00`),
+         * preventing false timezone tamper errors when NITZ/OS alternates regional aliases.
+         */
+        fun areTimezonesEquivalent(tzIdA: String, tzIdB: String, atWallMs: Long): Boolean {
+            val cleanA = tzIdA.trim()
+            val cleanB = tzIdB.trim()
+            if (cleanA.equals(cleanB, ignoreCase = true)) return true
+            if (cleanA.isEmpty() || cleanB.isEmpty()) return false
+            val tzA = TimeZone.getTimeZone(cleanA)
+            val tzB = TimeZone.getTimeZone(cleanB)
+            return tzA.getOffset(atWallMs) == tzB.getOffset(atWallMs) &&
+                tzA.rawOffset == tzB.rawOffset &&
+                tzA.useDaylightTime() == tzB.useDaylightTime()
+        }
+
+        fun isUtcOrGmtTimezone(tzId: String): Boolean {
+            val upper = tzId.trim().uppercase()
+            return upper == "UTC" || upper == "GMT" || upper == "ETC/UTC" || upper == "ETC/GMT" || upper == "GMT+00:00" || upper == "GMT+0"
+        }
 
         fun queryAutoTimeEnabled(context: Context): Boolean {
             return runCatching {

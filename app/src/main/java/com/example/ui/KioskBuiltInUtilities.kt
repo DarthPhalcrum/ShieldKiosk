@@ -378,16 +378,23 @@ fun KioskAlarmTimerDialog(
             if (remainingSeconds == 0) {
                 isRunning = false
                 alarmTriggered = true
-                var tg: ToneGenerator? = null
-                try {
-                    tg = ToneGenerator(AudioManager.STREAM_ALARM, 90)
-                    tg.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 900)
-                    delay(950L)
-                } catch (_: Throwable) {
-                    // Audio hardware unavailable on headless or muted device
-                } finally {
-                    runCatching { tg?.release() }
-                }
+            }
+        }
+    }
+
+    // Play the completion alert tone in a dedicated effect keyed by `alarmTriggered` so flipping
+    // `isRunning = false` above does NOT cancel the coroutine before ToneGenerator finishes playing!
+    LaunchedEffect(alarmTriggered) {
+        if (alarmTriggered) {
+            var tg: ToneGenerator? = null
+            try {
+                tg = ToneGenerator(AudioManager.STREAM_ALARM, 90)
+                tg.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 900)
+                delay(950L)
+            } catch (_: Throwable) {
+                // Audio hardware unavailable on headless or muted device
+            } finally {
+                runCatching { tg?.release() }
             }
         }
     }

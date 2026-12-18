@@ -110,7 +110,7 @@ fun AdminDeviceIdentityTab(
     hardwareInfo: DeviceStatusManager.HardwareIdentityInfo,
     adminIdentity: String,
     onUpdateDeviceIdentifiers: (serial: String, assetTag: String) -> Unit,
-    onRegisterOrReplaceSim: (slotIndex: Int, slotLabel: String, number: String, iccid: String, carrier: String, status: String, reason: String, notes: String) -> Unit,
+    onRegisterOrReplaceSim: (slotIndex: Int, slotLabel: String, number: String, iccid: String, carrier: String, status: String, reason: String, notes: String, oldSimStatus: String) -> Unit,
     onGenerateDeviceAuditReport: () -> Unit
 ) {
     val roles = LocalKioskRoleColors.current
@@ -122,7 +122,8 @@ fun AdminDeviceIdentityTab(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(14.dp),
+            .padding(14.dp)
+            .testTag("admin_device_identity_lazy_list"),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -495,144 +496,219 @@ fun AdminDeviceIdentityTab(
 
     // Dialog 2: Register or Replace SIM Card
     if (showRegisterSimDialog) {
-        val currentSlot = liveSimSlots.firstOrNull { it.slotIndex == selectedSlotForEdit } ?: liveSimSlots.firstOrNull()
-        val currentReg = itRegisteredSims.firstOrNull { it.slotIndex == (currentSlot?.slotIndex ?: 0) }
-
-        var slotIndexInput by rememberSaveable { mutableIntStateOf(currentSlot?.slotIndex ?: 0) }
-        var newNumberInput by rememberSaveable { mutableStateOf(currentReg?.registeredNumber ?: "") }
-        var newIccidInput by rememberSaveable { mutableStateOf(currentReg?.iccid ?: "") }
-        var newCarrierInput by rememberSaveable { mutableStateOf(currentReg?.carrier ?: currentSlot?.carrierName ?: "Econet") }
-        var oldStatusInput by rememberSaveable { mutableStateOf("REPLACED") }
-        var newStatusInput by rememberSaveable { mutableStateOf("ACTIVE") }
-        var reasonInput by rememberSaveable { mutableStateOf("") }
-        var notesInput by rememberSaveable { mutableStateOf(currentReg?.notes ?: "") }
-
-        val oldStatusOptions = listOf("REPLACED", "DEPLETED", "STOLEN", "LOST", "DAMAGED", "INACTIVE", "RETIRED")
-        val newStatusOptions = listOf("ACTIVE", "INACTIVE", "DEPLETED", "TEMPORARILY_SUSPENDED")
-
-        AlertDialog(
-            onDismissRequest = { showRegisterSimDialog = false },
-            icon = { Icon(Icons.Filled.SwapHoriz, contentDescription = null, tint = roles.adminAccent) },
-            title = { Text("Register / Replace SIM Card") },
-            text = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Registering a new SIM will record the replacement in the audit history while updating the active SIM for this slot.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-
-                    // Slot selector
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        liveSimSlots.forEach { s ->
-                            FilterChip(
-                                selected = slotIndexInput == s.slotIndex,
-                                onClick = {
-                                    slotIndexInput = s.slotIndex
-                                    val r = itRegisteredSims.firstOrNull { it.slotIndex == s.slotIndex }
-                                    newNumberInput = r?.registeredNumber ?: ""
-                                    newIccidInput = r?.iccid ?: ""
-                                    newCarrierInput = r?.carrier ?: s.carrierName
-                                },
-                                label = { Text(s.slotLabel) }
-                            )
-                        }
-                    }
-
-                    if (currentReg != null) {
-                        Text(
-                            text = "Previous SIM: ${currentReg.registeredNumber} (ICCID: ${currentReg.iccid.ifBlank { "Unavailable" }})",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Bold,
-                            color = roles.adminAccent
-                        )
-                        OutlinedTextField(
-                            value = oldStatusInput,
-                            onValueChange = { oldStatusInput = it },
-                            label = { Text("Old SIM Status (e.g. REPLACED, DEPLETED, STOLEN)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = newNumberInput,
-                        onValueChange = { newNumberInput = it },
-                        label = { Text("New Registered Phone Number") },
-                        placeholder = { Text("e.g. +263 77 123 4567") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("input_new_sim_number")
-                    )
-
-                    OutlinedTextField(
-                        value = newIccidInput,
-                        onValueChange = { newIccidInput = it.take(22) },
-                        label = { Text("SIM Serial Number / ICCID (20 digits)") },
-                        placeholder = { Text("e.g. 89263012345678901234") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("input_new_sim_iccid")
-                    )
-
-                    OutlinedTextField(
-                        value = newCarrierInput,
-                        onValueChange = { newCarrierInput = it },
-                        label = { Text("Telecom Provider (Econet, NetOne, Telecel)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    OutlinedTextField(
-                        value = reasonInput,
-                        onValueChange = { reasonInput = it },
-                        label = { Text("Reason for Replacement / Plan Renewal") },
-                        placeholder = { Text("e.g. Monthly data renewed / Old SIM depleted") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("input_sim_replacement_reason")
-                    )
-
-                    OutlinedTextField(
-                        value = notesInput,
-                        onValueChange = { notesInput = it },
-                        label = { Text("Billing / Account Notes") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val slotLabel = liveSimSlots.firstOrNull { it.slotIndex == slotIndexInput }?.slotLabel ?: "SIM SLOT ${slotIndexInput + 1}"
-                        onRegisterOrReplaceSim(
-                            slotIndexInput,
-                            slotLabel,
-                            newNumberInput,
-                            newIccidInput,
-                            newCarrierInput,
-                            newStatusInput,
-                            reasonInput,
-                            notesInput
-                        )
-                        showRegisterSimDialog = false
-                    },
-                    enabled = newNumberInput.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = roles.adminButtonBg, contentColor = roles.adminOnButton),
-                    modifier = Modifier.testTag("btn_save_sim_registration")
-                ) {
-                    Text("Save SIM Record")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRegisterSimDialog = false }) {
-                    Text("Cancel")
-                }
+        RegisterOrReplaceSimDialog(
+            liveSimSlots = liveSimSlots,
+            itRegisteredSims = itRegisteredSims,
+            selectedSlotForEdit = selectedSlotForEdit,
+            onDismiss = { showRegisterSimDialog = false },
+            onSave = { slotIndex, slotLabel, number, iccid, carrier, status, reason, notes, oldSimStatus ->
+                onRegisterOrReplaceSim(
+                    slotIndex,
+                    slotLabel,
+                    number,
+                    iccid,
+                    carrier,
+                    status,
+                    reason,
+                    notes,
+                    oldSimStatus
+                )
+                showRegisterSimDialog = false
             }
         )
     }
+}
+
+private data class SimDialogFormDefaults(
+    val number: String,
+    val iccid: String,
+    val carrier: String,
+    val status: String,
+    val notes: String
+)
+
+private fun buildSimDialogFormDefaults(
+    slot: SimStatusManager.ObservedSimSlot?,
+    reg: ItSimRegistrationEntity?
+): SimDialogFormDefaults {
+    val defaultCarrier = slot?.carrierName ?: "Econet"
+    return SimDialogFormDefaults(
+        number = reg?.registeredNumber.orEmpty(),
+        iccid = reg?.iccid.orEmpty(),
+        carrier = reg?.carrier?.ifBlank { defaultCarrier } ?: defaultCarrier,
+        status = reg?.status?.ifBlank { "ACTIVE" } ?: "ACTIVE",
+        notes = reg?.notes.orEmpty()
+    )
+}
+
+@Composable
+private fun RegisterOrReplaceSimDialog(
+    liveSimSlots: List<SimStatusManager.ObservedSimSlot>,
+    itRegisteredSims: List<ItSimRegistrationEntity>,
+    selectedSlotForEdit: Int,
+    onDismiss: () -> Unit,
+    onSave: (
+        slotIndex: Int,
+        slotLabel: String,
+        number: String,
+        iccid: String,
+        carrier: String,
+        status: String,
+        reason: String,
+        notes: String,
+        oldSimStatus: String
+    ) -> Unit
+) {
+    val roles = LocalKioskRoleColors.current
+    val initialSlot = liveSimSlots.firstOrNull { it.slotIndex == selectedSlotForEdit } ?: liveSimSlots.firstOrNull()
+    val initialSlotIndex = initialSlot?.slotIndex ?: 0
+    val initialDefaults = buildSimDialogFormDefaults(
+        slot = initialSlot,
+        reg = itRegisteredSims.firstOrNull { it.slotIndex == initialSlotIndex }
+    )
+
+    var slotIndexInput by rememberSaveable { mutableIntStateOf(initialSlotIndex) }
+    var newNumberInput by rememberSaveable { mutableStateOf(initialDefaults.number) }
+    var newIccidInput by rememberSaveable { mutableStateOf(initialDefaults.iccid) }
+    var newCarrierInput by rememberSaveable { mutableStateOf(initialDefaults.carrier) }
+    var oldStatusInput by rememberSaveable { mutableStateOf("REPLACED") }
+    var newStatusInput by rememberSaveable { mutableStateOf(initialDefaults.status) }
+    var reasonInput by rememberSaveable { mutableStateOf("") }
+    var notesInput by rememberSaveable { mutableStateOf(initialDefaults.notes) }
+
+    // Always resolve registration from the currently selected slot chip, not the initial dialog slot!
+    val activeSlotReg = itRegisteredSims.firstOrNull { it.slotIndex == slotIndexInput }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Filled.SwapHoriz, contentDescription = null, tint = roles.adminAccent) },
+        title = { Text("Register / Replace SIM Card") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Registering a new SIM will record the replacement in the audit history while updating the active SIM for this slot.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+
+                // Slot selector
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    liveSimSlots.forEach { s ->
+                        FilterChip(
+                            selected = slotIndexInput == s.slotIndex,
+                            onClick = {
+                                slotIndexInput = s.slotIndex
+                                val defaults = buildSimDialogFormDefaults(
+                                    slot = s,
+                                    reg = itRegisteredSims.firstOrNull { it.slotIndex == s.slotIndex }
+                                )
+                                newNumberInput = defaults.number
+                                newIccidInput = defaults.iccid
+                                newCarrierInput = defaults.carrier
+                                newStatusInput = defaults.status
+                                notesInput = defaults.notes
+                                oldStatusInput = "REPLACED"
+                                reasonInput = ""
+                            },
+                            label = { Text(s.slotLabel) },
+                            modifier = Modifier.testTag("sim_dialog_slot_chip_${s.slotIndex}")
+                        )
+                    }
+                }
+
+                if (activeSlotReg != null) {
+                    Text(
+                        text = "Previous SIM: ${activeSlotReg.registeredNumber} (ICCID: ${activeSlotReg.iccid.ifBlank { "Unavailable" }})",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = roles.adminAccent
+                    )
+                    OutlinedTextField(
+                        value = oldStatusInput,
+                        onValueChange = { oldStatusInput = it },
+                        label = { Text("Old SIM Status (e.g. REPLACED, DEPLETED, STOLEN)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("input_old_sim_status")
+                    )
+                }
+
+                OutlinedTextField(
+                    value = newNumberInput,
+                    onValueChange = { newNumberInput = it },
+                    label = { Text("New Registered Phone Number") },
+                    placeholder = { Text("e.g. +263 77 123 4567") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("input_new_sim_number")
+                )
+
+                OutlinedTextField(
+                    value = newIccidInput,
+                    onValueChange = { newIccidInput = it.take(22) },
+                    label = { Text("SIM Serial Number / ICCID (20 digits)") },
+                    placeholder = { Text("e.g. 89263012345678901234") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("input_new_sim_iccid")
+                )
+
+                OutlinedTextField(
+                    value = newCarrierInput,
+                    onValueChange = { newCarrierInput = it },
+                    label = { Text("Telecom Provider (Econet, NetOne, Telecel)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = reasonInput,
+                    onValueChange = { reasonInput = it },
+                    label = { Text("Reason for Replacement / Plan Renewal") },
+                    placeholder = { Text("e.g. Monthly data renewed / Old SIM depleted") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("input_sim_replacement_reason")
+                )
+
+                OutlinedTextField(
+                    value = notesInput,
+                    onValueChange = { notesInput = it },
+                    label = { Text("Billing / Account Notes") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val slotLabel = liveSimSlots.firstOrNull { it.slotIndex == slotIndexInput }?.slotLabel ?: "SIM SLOT ${slotIndexInput + 1}"
+                    onSave(
+                        slotIndexInput,
+                        slotLabel,
+                        newNumberInput,
+                        newIccidInput,
+                        newCarrierInput,
+                        newStatusInput,
+                        reasonInput,
+                        notesInput,
+                        if (activeSlotReg != null) oldStatusInput else ""
+                    )
+                },
+                enabled = newNumberInput.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = roles.adminButtonBg, contentColor = roles.adminOnButton),
+                modifier = Modifier.testTag("btn_save_sim_registration")
+            ) {
+                Text("Save SIM Record")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable

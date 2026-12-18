@@ -113,6 +113,14 @@ interface KioskDao {
     )
     suspend fun getLastPresentSimSnapshotForSlot(slotIndex: Int): SimStateSnapshotEntity?
 
+    @Query(
+        "SELECT * FROM sim_state_snapshots WHERE slotIndex = :slotIndex AND (isSimPresent = 1 OR simStateCode = :absentStateCode) ORDER BY id DESC LIMIT 1"
+    )
+    suspend fun getLatestConfirmedPresenceSnapshotForSlot(
+        slotIndex: Int,
+        absentStateCode: Int = android.telephony.TelephonyManager.SIM_STATE_ABSENT
+    ): SimStateSnapshotEntity?
+
     @Query("SELECT * FROM sim_state_snapshots ORDER BY observedAtMs DESC LIMIT :limit")
     fun observeRecentSimSnapshots(limit: Int = 30): Flow<List<SimStateSnapshotEntity>>
 
@@ -174,6 +182,11 @@ interface KioskDao {
         "SELECT * FROM security_alerts WHERE alertType = :alertType AND isResolvedByAdmin = 0 LIMIT 1"
     )
     suspend fun getActiveAlertByType(alertType: String): SecurityAlertEntity?
+
+    @Query(
+        "SELECT * FROM security_alerts WHERE alertType = :alertType AND isResolvedByAdmin = 0 ORDER BY createdAtMs DESC"
+    )
+    suspend fun getActiveAlertsByType(alertType: String): List<SecurityAlertEntity>
 
     @Query(
         """
@@ -257,7 +270,7 @@ interface KioskDao {
     )
     suspend fun updateCallCompletionMetadata(
         id: Long,
-        terminatedAtMs: Long,
+        terminatedAtMs: Long?,
         durationSeconds: Long,
         initiationResult: String = "ENDED",
         callOutcome: String = "UNKNOWN"
@@ -307,7 +320,7 @@ interface KioskDao {
     @Query("SELECT * FROM company_contacts WHERE id = :contactId LIMIT 1")
     suspend fun getCompanyContactById(contactId: Long): CompanyContactEntity?
 
-    @Query("SELECT * FROM company_contacts WHERE primaryNumber = :number OR secondaryNumber = :number LIMIT 1")
+    @Query("SELECT * FROM company_contacts WHERE isActive = 1 AND (primaryNumber = :number OR secondaryNumber = :number) LIMIT 1")
     suspend fun findContactByNumber(number: String): CompanyContactEntity?
 
     @Query("SELECT DISTINCT category FROM company_contacts WHERE category != '' ORDER BY category ASC")
@@ -357,4 +370,51 @@ interface KioskDao {
 
     @Query("SELECT * FROM audit_events WHERE eventCategory = :category ORDER BY sequenceNumber DESC LIMIT :limit")
     fun observeAuditEventsByCategory(category: String, limit: Int = 100): Flow<List<AuditEventEntity>>
+
+    // -------------------- TIMESTAMPED APP CACHE OPTIMIZATION LOGS (SCHEMA V9) --------------------
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAppCacheClearEvent(event: AppCacheClearEventEntity): Long
+
+    @Query(
+        """
+        UPDATE app_cache_clear_events
+        SET completedAtMs = :completedAtMs,
+            cacheBytesAfter = :cacheBytesAfter,
+            bytesFreed = :bytesFreed,
+            verificationStatus = :verificationStatus,
+            summary = :summary,
+            linkedAuditSequence = :linkedAuditSequence
+        WHERE id = :eventId
+        """
+    )
+    suspend fun updateAppCacheClearCompletion(
+        eventId: Long,
+        completedAtMs: Long,
+        cacheBytesAfter: Long,
+        bytesFreed: Long,
+        verificationStatus: String,
+        summary: String,
+        linkedAuditSequence: Long
+    )
+
+    @Query("SELECT * FROM app_cache_clear_events ORDER BY initiatedAtMs DESC LIMIT :limit")
+    fun observeRecentAppCacheClearEvents(limit: Int = 100): Flow<List<AppCacheClearEventEntity>>
+
+    @Query("SELECT * FROM app_cache_clear_events ORDER BY initiatedAtMs DESC LIMIT :limit")
+    suspend fun getRecentAppCacheClearEventsOnce(limit: Int = 100): List<AppCacheClearEventEntity>
+
+    @Query("SELECT * FROM app_cache_clear_events WHERE packageName = :packageName ORDER BY initiatedAtMs DESC, id DESC LIMIT 1")
+    suspend fun getLatestCacheClearForPackage(packageName: String): AppCacheClearEventEntity?
+
+    @Query(
+        """
+        SELECT * FROM app_cache_clear_events
+        WHERE verificationStatus = :pendingStatus
+        ORDER BY initiatedAtMs DESC, id DESC
+        """
+    )
+    suspend fun getPendingAppCacheClearEventsOnce(
+        pendingStatus: String = "PENDING_USER_ACTION"
+    ): List<AppCacheClearEventEntity>
 }

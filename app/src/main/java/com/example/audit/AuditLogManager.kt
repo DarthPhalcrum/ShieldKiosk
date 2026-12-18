@@ -63,6 +63,8 @@ class AuditLogManager(
         const val APPLICATION_AUTHORIZED = "APPLICATION_AUTHORIZED"
         const val APPLICATION_LAUNCH_FAILED = "APPLICATION_LAUNCH_FAILED"
         const val APPROVED_APP_INFO_OPENED = "APPROVED_APP_INFO_OPENED"
+        const val APP_CACHE_CLEAR_INITIATED = "APP_CACHE_CLEAR_INITIATED"
+        const val APP_CACHE_CLEAR_COMPLETED = "APP_CACHE_CLEAR_COMPLETED"
         const val THEME_CHANGED = "THEME_CHANGED"
         const val SECURITY_POLICY_UPDATED = "SECURITY_POLICY_UPDATED"
         const val ADMIN_RECOVERY_REQUESTED = "ADMIN_RECOVERY_REQUESTED"
@@ -249,6 +251,7 @@ class AuditLogManager(
             val elapsedMs = runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
             val uuid = UUID.randomUUID().toString()
             val reviewStatus = if (requiresItReview) REVIEW_REQUIRED else REVIEW_INFO
+            val cleanDeviceId = deviceId.trim().ifBlank { "UNASSIGNED" }
             val cleanActor = adminIdentity.trim().ifBlank { "SYSTEM" }
             val cleanResult = eventResult.trim().ifBlank { "SUCCESS" }
             val resolvedCategory = eventCategory?.takeIf { it.isNotBlank() }
@@ -258,7 +261,7 @@ class AuditLogManager(
                 previousHash = prevHash,
                 sequenceNumber = nextSequence,
                 eventUuid = uuid,
-                deviceId = deviceId,
+                deviceId = cleanDeviceId,
                 eventType = eventType,
                 wallClockTimestampMs = nowWallMs,
                 utcOffsetMinutes = offsetMinutes,
@@ -271,7 +274,7 @@ class AuditLogManager(
             val entity = AuditEventEntity(
                 sequenceNumber = nextSequence,
                 eventUuid = uuid,
-                deviceId = deviceId.ifBlank { "UNASSIGNED" },
+                deviceId = cleanDeviceId,
                 eventType = eventType,
                 wallClockTimestampMs = nowWallMs,
                 utcOffsetMinutes = offsetMinutes,
@@ -302,7 +305,7 @@ class AuditLogManager(
                     dao.insertSecurityAlert(
                         SecurityAlertEntity(
                             alertUuid = UUID.randomUUID().toString(),
-                            deviceId = deviceId.ifBlank { "UNASSIGNED" },
+                            deviceId = cleanDeviceId,
                             alertType = "LOW_STORAGE_WARNING",
                             severity = "WARNING",
                             title = "Low Device Storage ($freeMb MB Free)",

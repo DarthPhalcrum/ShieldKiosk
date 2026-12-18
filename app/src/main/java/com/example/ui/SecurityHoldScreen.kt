@@ -352,7 +352,7 @@ private fun SecurityHoldReleaseDialog(
                     value = secretInput,
                     onValueChange = { secretInput = it },
                     label = {
-                        Text(if (useRecoveryKey) "16-Char Offline Recovery Key" else "IT Admin Passphrase")
+                        Text(if (useRecoveryKey) "12-Char Offline Recovery Key" else "IT Admin Passphrase")
                     },
                     singleLine = true,
                     visualTransformation = if (useRecoveryKey) {
