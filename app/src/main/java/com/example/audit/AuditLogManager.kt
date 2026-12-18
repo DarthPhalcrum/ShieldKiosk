@@ -251,6 +251,7 @@ class AuditLogManager(
             val elapsedMs = runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
             val uuid = UUID.randomUUID().toString()
             val reviewStatus = if (requiresItReview) REVIEW_REQUIRED else REVIEW_INFO
+            val cleanDeviceId = deviceId.trim().ifBlank { "UNASSIGNED" }
             val cleanActor = adminIdentity.trim().ifBlank { "SYSTEM" }
             val cleanResult = eventResult.trim().ifBlank { "SUCCESS" }
             val resolvedCategory = eventCategory?.takeIf { it.isNotBlank() }
@@ -260,7 +261,7 @@ class AuditLogManager(
                 previousHash = prevHash,
                 sequenceNumber = nextSequence,
                 eventUuid = uuid,
-                deviceId = deviceId,
+                deviceId = cleanDeviceId,
                 eventType = eventType,
                 wallClockTimestampMs = nowWallMs,
                 utcOffsetMinutes = offsetMinutes,
@@ -273,7 +274,7 @@ class AuditLogManager(
             val entity = AuditEventEntity(
                 sequenceNumber = nextSequence,
                 eventUuid = uuid,
-                deviceId = deviceId.ifBlank { "UNASSIGNED" },
+                deviceId = cleanDeviceId,
                 eventType = eventType,
                 wallClockTimestampMs = nowWallMs,
                 utcOffsetMinutes = offsetMinutes,
@@ -304,7 +305,7 @@ class AuditLogManager(
                     dao.insertSecurityAlert(
                         SecurityAlertEntity(
                             alertUuid = UUID.randomUUID().toString(),
-                            deviceId = deviceId.ifBlank { "UNASSIGNED" },
+                            deviceId = cleanDeviceId,
                             alertType = "LOW_STORAGE_WARNING",
                             severity = "WARNING",
                             title = "Low Device Storage ($freeMb MB Free)",

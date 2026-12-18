@@ -33,6 +33,7 @@ import com.example.security.AdminAuthenticationManager
 import com.example.security.CrashRecoveryManager
 import com.example.security.SecurityHoldManager
 import com.example.sync.OfflineSyncEngine
+import com.example.telemetry.AppCacheMaintenanceManager
 import com.example.telemetry.AppDataUsageManager
 import com.example.telemetry.DataUsageManager
 import com.example.telemetry.DeviceStatusManager
@@ -307,12 +308,14 @@ class KioskViewModel(
                 crashDiagnostics = services.crashRecoveryManager.getDiagnosticsSnapshot()
             )
         }
-        if (services.appCacheMaintenanceManager.hasPendingCacheClearSession()) {
-            viewModelScope.launch {
-                val completed = services.appCacheMaintenanceManager.completePendingCacheClearIfAny()
-                if (completed != null) {
-                    postMessage(completed.summary, isError = false)
-                }
+        services.communicationAuditManager.cancelUnstartedDialTrackersOnReturn()
+        viewModelScope.launch {
+            val completed = services.appCacheMaintenanceManager.completePendingCacheClearIfAny()
+            if (completed != null) {
+                postMessage(
+                    completed.summary,
+                    isError = completed.verificationStatus == AppCacheMaintenanceManager.STATUS_FAILED
+                )
             }
         }
         refreshAllDeviceTelemetry(force = false)
@@ -852,7 +855,10 @@ class KioskViewModel(
         }
     }
 
-    fun openSystemStorageCacheOptimization(callerActivity: Activity?) {
+    fun openSystemStorageCacheOptimization(
+        callerActivity: Activity?,
+        onLaunchForResult: ((Intent) -> Unit)? = null
+    ) {
         val actor = if (_transient.value.isAdminAuthenticated) _transient.value.activeAdminIdentity else "EMPLOYEE_USER"
         isApprovedExternalSessionActive = true
         approvedExternalWindowUntilElapsedMs = SystemClock.elapsedRealtime() + 60_000L
@@ -861,12 +867,26 @@ class KioskViewModel(
             val result = services.appCacheMaintenanceManager.beginSystemStorageCacheOptimization(
                 config = cfg,
                 actorIdentity = actor,
-                callerActivity = callerActivity
+                callerActivity = callerActivity,
+                onLaunchForResult = onLaunchForResult
             )
             if (!result.success) {
                 isApprovedExternalSessionActive = false
             }
             postMessage(result.message, isError = !result.success)
+        }
+    }
+
+    fun onSystemStorageCacheResult(resultCode: Int) {
+        viewModelScope.launch {
+            val completed = services.appCacheMaintenanceManager
+                .completePendingSystemStorageCacheWithResult(resultCode)
+            if (completed != null) {
+                postMessage(
+                    completed.summary,
+                    isError = completed.verificationStatus == AppCacheMaintenanceManager.STATUS_FAILED
+                )
+            }
         }
     }
 

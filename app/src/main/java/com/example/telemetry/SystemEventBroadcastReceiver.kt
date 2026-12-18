@@ -10,6 +10,7 @@ import com.example.MainActivity
 import com.example.audit.AuditLogManager
 import com.example.data.PolicyConfigEntity
 import com.example.security.CrashRecoveryManager
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,167 +24,160 @@ import kotlinx.coroutines.launch
  * 2. A SIM card state changes (`android.intent.action.SIM_STATE_CHANGED`) — reconciles SIM slots
  *    even if the app UI is in the background!
  * 3. Someone adjusts the phone's clock or timezone (`TIME_SET` / `TIMEZONE_CHANGED`).
+ *
+ * Calls `goAsync()` immediately and performs all SharedPreferences, Room, and service-locator work
+ * asynchronously off the main thread so broadcasts never block the UI thread or trigger ANRs.
  */
 class SystemEventBroadcastReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         val appContext = context.applicationContext
-        val crashGuard = CrashRecoveryManager(appContext)
-
-        if ((action == Intent.ACTION_LOCKED_BOOT_COMPLETED || action == Intent.ACTION_BOOT_COMPLETED) &&
-            crashGuard.isCrashLoopDetected()
-        ) {
-            return
+        val isUserUnlocked = isDeviceUserUnlocked(appContext)
+        val pendingResult = goAsync()
+        CoroutineScope(SupervisorJob() + ioDispatcher).launch {
+            try {
+                handleBroadcastAsync(appContext, action, isUserUnlocked)
+            } finally {
+                runCatching { pendingResult?.finish() }
+            }
         }
+    }
 
-        val isUserUnlocked = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+    private fun isDeviceUserUnlocked(appContext: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             (appContext.getSystemService(Context.USER_SERVICE) as? UserManager)?.isUserUnlocked ?: true
         } else {
             true
         }
-        if (action == Intent.ACTION_LOCKED_BOOT_COMPLETED || action == Intent.ACTION_BOOT_COMPLETED) {
-            // Synchronously mark Direct-Boot safe boot grace for BOTH SIM & Clock managers before
-            // async work or early Direct-Boot return so rapid SIM/timezone broadcasts never race!
+    }
+
+    private suspend fun handleBroadcastAsync(
+        appContext: Context,
+        action: String,
+        isUserUnlocked: Boolean
+    ) {
+        val isBootAction = action == Intent.ACTION_LOCKED_BOOT_COMPLETED || action == Intent.ACTION_BOOT_COMPLETED
+        if (isBootAction) {
+            if (CrashRecoveryManager(appContext).isCrashLoopDetected()) return
             val nowElapsed = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(0L)
             SimStatusManager.markDirectBootSimSignalSynchronously(appContext, nowElapsed)
             DeviceBaselineAndClockManager.markDirectBootClockSignalSynchronously(appContext, nowElapsed)
-            if (isUserUnlocked) {
-                runCatching {
-                    val services = KioskServiceLocator.getInstance(appContext)
-                    services.deviceBaselineAndClockManager.markSystemBootBroadcastReceived()
-                }
+            if (action == Intent.ACTION_LOCKED_BOOT_COMPLETED && !isUserUnlocked) {
+                launchKioskForegroundActivity(appContext)
+                return
             }
-        }
-
-        if (action == Intent.ACTION_LOCKED_BOOT_COMPLETED && !isUserUnlocked) {
-            launchKioskForegroundActivity(appContext)
-            return
-        }
-
-        // Handle Device Shutdown / Power-off IMMEDIATELY and record pre-shutdown state synchronously
-        // on the shared singleton SimStatusManager so live SimRealtimeMonitor ignores radio teardown!
-        if (action == Intent.ACTION_SHUTDOWN ||
-            action == "android.intent.action.QUICKBOOT_POWEROFF" ||
-            action == "com.htc.intent.action.QUICKBOOT_POWEROFF"
-        ) {
-            if (isUserUnlocked) {
-                runCatching {
-                    KioskServiceLocator.getInstance(appContext).simStatusManager.recordDeviceShutdown("SHUTDOWN")
-                }
-            }
-            val pendingShutdown = goAsync()
-            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                try {
-                    if (!isUserUnlocked) return@launch
-                    val services = KioskServiceLocator.getInstance(appContext)
-                    val dao = services.dao
-                    val auditManager = services.auditLogManager
-                    val simManager = services.simStatusManager
-                    val baselineManager = services.deviceBaselineAndClockManager
-                    val config = dao.getPolicyConfigOnce() ?: PolicyConfigEntity()
-                    simManager.recordDeviceShutdown(config.deviceId)
-                    baselineManager.recordDeviceShutdownTimestamp(config.deviceId)
-
-                    auditManager.logEvent(
-                        deviceId = config.deviceId,
-                        eventType = AuditLogManager.EventTypes.DEVICE_SHUTDOWN_OBSERVED,
-                        summary = "Device power-off broadcast ($action) observed. Pre-shutdown SIM and clock baseline preserved synchronously.",
-                        relatedService = "SystemShutdownReceiver",
-                        isCriticalSecurityEvent = false,
-                        eventCategory = AuditLogManager.Categories.INFORMATIONAL
-                    )
-                } finally {
-                    runCatching { pendingShutdown?.finish() }
-                }
-            }
-            return
         }
 
         if (!isUserUnlocked) return
 
-        val pendingResult = goAsync()
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            try {
-                // Reuse the process-wide singleton service locator so AuditLogManager.writeMutex,
-                // SimStatusManager.inspectMutex, and DeviceBaselineAndClockManager.mutex are shared!
-                val services = KioskServiceLocator.getInstance(appContext)
-                val dao = services.dao
-                val auditManager = services.auditLogManager
-                val policyManager = services.policyManager
-                val holdManager = services.securityHoldManager
-                val simManager = services.simStatusManager
-                val baselineManager = services.deviceBaselineAndClockManager
-                val dataManager = services.dataUsageManager
-                val config = dao.getPolicyConfigOnce() ?: PolicyConfigEntity()
-                val activeHold = holdManager.getActiveHoldOnce()
+        if (isShutdownAction(action)) {
+            handleShutdownAsync(appContext, action)
+            return
+        }
 
-                when (action) {
-                    Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_LOCKED_BOOT_COMPLETED -> {
-                        baselineManager.markSystemBootBroadcastReceived()
-                        policyManager.applyEnterprisePolicies(config)
+        // Reuse the process-wide singleton service locator so AuditLogManager.writeMutex,
+        // SimStatusManager.inspectMutex, and DeviceBaselineAndClockManager.mutex are shared!
+        val services = KioskServiceLocator.getInstance(appContext)
+        val config = services.dao.getPolicyConfigOnce() ?: PolicyConfigEntity()
 
-                        val shouldAutoLaunch = (
-                            activeHold != null ||
-                                config.posLayer1DefaultHomeEnabled ||
-                                config.posLayer3LockTaskEnabled
-                            ) &&
-                            !config.isMaintenanceMode &&
-                            !config.isDeviceRetired
-
-                        if (shouldAutoLaunch) {
-                            launchKioskForegroundActivity(appContext)
-                        }
-
-                        if (action == Intent.ACTION_BOOT_COMPLETED) {
-                            auditManager.logEvent(
-                                deviceId = config.deviceId,
-                                eventType = "DEVICE_REBOOT_OBSERVED",
-                                summary = "Device restarted (BOOT_COMPLETED). State=${policyManager.resolveOperatingState(config)}, ActiveSecurityHold=${activeHold != null}, L1=${config.posLayer1DefaultHomeEnabled}, L2=${config.posLayer2AdminGuardEnabled}, L3=${config.posLayer3LockTaskEnabled}.",
-                                relatedService = "SystemBootReceiver",
-                                isCriticalSecurityEvent = false,
-                                eventCategory = AuditLogManager.Categories.INFORMATIONAL
-                            )
-                            val recon = baselineManager.performControlledStartupReconciliation(
-                                deviceId = config.deviceId,
-                                isBootEvent = true
-                            )
-                            val primarySlot = recon.slots.firstOrNull { it.isSimPresent } ?: recon.slots.firstOrNull()
-                            dataManager.sampleAndEvaluateUsage(
-                                config = config,
-                                activeSimSlot = primarySlot?.slotLabel ?: "SIM SLOT 1",
-                                carrierName = primarySlot?.carrierName ?: "Unavailable",
-                                isHotspotActive = false
-                            )
-                            // If a new hold was triggered by genuine SIM/data rule, pull Hold UI to front!
-                            if (holdManager.getActiveHoldOnce() != null) {
-                                launchKioskForegroundActivity(appContext)
-                            }
-                        }
-                    }
-
-                    SimRealtimeMonitor.ACTION_SIM_STATE_CHANGED -> {
-                        baselineManager.ensureBaselineEstablished(config.deviceId)
-                        simManager.inspectSimAndDetectChanges(
-                            deviceId = config.deviceId,
-                            detectionMethod = SimStatusManager.METHOD_SIM_STATE_BROADCAST
-                        )
-                        if (holdManager.getActiveHoldOnce() != null && !config.isMaintenanceMode && !config.isDeviceRetired) {
-                            launchKioskForegroundActivity(appContext)
-                        }
-                    }
-
-                    Intent.ACTION_TIME_CHANGED,
-                    Intent.ACTION_TIMEZONE_CHANGED,
-                    Intent.ACTION_DATE_CHANGED -> {
-                        baselineManager.evaluateClockOrTimezoneEvent(
-                            deviceId = config.deviceId,
-                            action = action
-                        )
-                    }
+        when (action) {
+            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_LOCKED_BOOT_COMPLETED -> {
+                handleBootUnlockedAsync(appContext, services, config, action)
+            }
+            SimRealtimeMonitor.ACTION_SIM_STATE_CHANGED -> {
+                services.deviceBaselineAndClockManager.ensureBaselineEstablished(config.deviceId)
+                services.simStatusManager.inspectSimAndDetectChanges(
+                    deviceId = config.deviceId,
+                    detectionMethod = SimStatusManager.METHOD_SIM_STATE_BROADCAST
+                )
+                if (services.securityHoldManager.getActiveHoldOnce() != null &&
+                    !config.isMaintenanceMode &&
+                    !config.isDeviceRetired
+                ) {
+                    launchKioskForegroundActivity(appContext)
                 }
-            } finally {
-                runCatching { pendingResult?.finish() }
+            }
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED,
+            Intent.ACTION_DATE_CHANGED -> {
+                services.deviceBaselineAndClockManager.evaluateClockOrTimezoneEvent(
+                    deviceId = config.deviceId,
+                    action = action
+                )
+            }
+        }
+    }
+
+    private fun isShutdownAction(action: String): Boolean {
+        return action == Intent.ACTION_SHUTDOWN ||
+            action == "android.intent.action.QUICKBOOT_POWEROFF" ||
+            action == "com.htc.intent.action.QUICKBOOT_POWEROFF"
+    }
+
+    private suspend fun handleShutdownAsync(appContext: Context, action: String) {
+        val services = KioskServiceLocator.getInstance(appContext)
+        val config = services.dao.getPolicyConfigOnce() ?: PolicyConfigEntity()
+        services.simStatusManager.recordDeviceShutdown(config.deviceId)
+        services.deviceBaselineAndClockManager.recordDeviceShutdownTimestamp(config.deviceId)
+        services.auditLogManager.logEvent(
+            deviceId = config.deviceId,
+            eventType = AuditLogManager.EventTypes.DEVICE_SHUTDOWN_OBSERVED,
+            summary = "Device power-off broadcast ($action) observed. Pre-shutdown SIM and clock baseline preserved.",
+            relatedService = "SystemShutdownReceiver",
+            isCriticalSecurityEvent = false,
+            eventCategory = AuditLogManager.Categories.INFORMATIONAL
+        )
+    }
+
+    private suspend fun handleBootUnlockedAsync(
+        appContext: Context,
+        services: KioskServiceLocator,
+        config: PolicyConfigEntity,
+        action: String
+    ) {
+        val baselineManager = services.deviceBaselineAndClockManager
+        val policyManager = services.policyManager
+        val holdManager = services.securityHoldManager
+        val activeHold = holdManager.getActiveHoldOnce()
+
+        baselineManager.markSystemBootBroadcastReceived()
+        policyManager.applyEnterprisePolicies(config)
+
+        val shouldAutoLaunch = (
+            activeHold != null ||
+                config.posLayer1DefaultHomeEnabled ||
+                config.posLayer3LockTaskEnabled
+            ) &&
+            !config.isMaintenanceMode &&
+            !config.isDeviceRetired
+
+        if (shouldAutoLaunch) {
+            launchKioskForegroundActivity(appContext)
+        }
+
+        if (action == Intent.ACTION_BOOT_COMPLETED) {
+            services.auditLogManager.logEvent(
+                deviceId = config.deviceId,
+                eventType = "DEVICE_REBOOT_OBSERVED",
+                summary = "Device restarted (BOOT_COMPLETED). State=${policyManager.resolveOperatingState(config)}, ActiveSecurityHold=${activeHold != null}, L1=${config.posLayer1DefaultHomeEnabled}, L2=${config.posLayer2AdminGuardEnabled}, L3=${config.posLayer3LockTaskEnabled}.",
+                relatedService = "SystemBootReceiver",
+                isCriticalSecurityEvent = false,
+                eventCategory = AuditLogManager.Categories.INFORMATIONAL
+            )
+            val recon = baselineManager.performControlledStartupReconciliation(
+                deviceId = config.deviceId,
+                isBootEvent = true
+            )
+            val primarySlot = recon.slots.firstOrNull { it.isSimPresent } ?: recon.slots.firstOrNull()
+            services.dataUsageManager.sampleAndEvaluateUsage(
+                config = config,
+                activeSimSlot = primarySlot?.slotLabel ?: "SIM SLOT 1",
+                carrierName = primarySlot?.carrierName ?: "Unavailable",
+                isHotspotActive = false
+            )
+            if (holdManager.getActiveHoldOnce() != null) {
+                launchKioskForegroundActivity(appContext)
             }
         }
     }
@@ -199,5 +193,10 @@ class SystemEventBroadcastReceiver : BroadcastReceiver() {
             }
             appContext.startActivity(launchIntent)
         }
+    }
+
+    companion object {
+        @Volatile
+        internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO
     }
 }

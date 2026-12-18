@@ -28,10 +28,15 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 
-    <!-- Optional AppOps permission for historical NetworkStatsManager queries -->
+    <!-- Optional AppOps permission for historical NetworkStatsManager & StorageStatsManager queries -->
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
+    <!-- Optional Android 11+ (API 30+) all-files access required by StorageManager.ACTION_CLEAR_APP_CACHE;
+         selected at runtime only when Environment.isExternalStorageManager() is granted, otherwise falls back to Storage Settings -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
 
     <!-- Hardware features marked optional so older tablets/POS terminals still install -->
     <uses-feature

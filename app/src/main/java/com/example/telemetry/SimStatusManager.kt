@@ -279,7 +279,7 @@ class SimStatusManager(
         if (liveSlotObserver == null && !isBootCheck && !inBootGrace) {
             val suspectedLiveRemoval = rawSlots.any { slot ->
                 slot.simStateCode == TelephonyManager.SIM_STATE_ABSENT &&
-                    (dao.getLatestSimSnapshotForSlot(slot.slotIndex)?.isSimPresent == true)
+                    (dao.getLatestConfirmedPresenceSnapshotForSlot(slot.slotIndex)?.isSimPresent == true)
             }
             if (suspectedLiveRemoval) {
                 delay(1_500L)
@@ -298,6 +298,7 @@ class SimStatusManager(
             )
             val previous = dao.getLatestSimSnapshotForSlot(raw.slotIndex)
             val lastPresent = dao.getLastPresentSimSnapshotForSlot(raw.slotIndex)
+            val lastConfirmed = dao.getLatestConfirmedPresenceSnapshotForSlot(raw.slotIndex)
 
             if (previous == null) {
                 val baseline = raw.copy(
@@ -347,13 +348,24 @@ class SimStatusManager(
                 previous.observedAtMs
             }
 
-            // Distinguish PHYSICAL ABSENCE vs TEMPORARY UNAVAILABILITY (NOT_READY / UNKNOWN / Airplane Mode)
+            // Distinguish PHYSICAL ABSENCE vs TEMPORARY UNAVAILABILITY (NOT_READY / UNKNOWN / Airplane Mode).
+            // Consult the latest confirmed physical presence snapshot (READY/LOCKED vs ABSENT) so a
+            // transient NOT_READY observation never masks a genuine subsequent ABSENT removal, while
+            // an already-absent/empty slot transitioning NOT_READY -> ABSENT never false-alerts.
             val isExplicitlyAbsent = raw.simStateCode == TelephonyManager.SIM_STATE_ABSENT
             val isTemporarilyUnavailable = !raw.isSimPresent && !isExplicitlyAbsent
+            val wasConfirmedPresentBeforeAbsence = previous.isSimPresent ||
+                (previous.simStateCode != TelephonyManager.SIM_STATE_ABSENT && lastConfirmed?.isSimPresent == true)
+            val confirmedPrev = if (previous.isSimPresent) previous else (lastConfirmed ?: previous)
+            val confirmedPrevChangedAt = if (confirmedPrev.lastStateChangeAtMs > 0L) {
+                confirmedPrev.lastStateChangeAtMs
+            } else {
+                confirmedPrev.observedAtMs
+            }
 
             when {
                 // CASE 1: Physical SIM Removal (or transient ABSENT during early boot settling)
-                previous.isSimPresent && isExplicitlyAbsent -> {
+                wasConfirmedPresentBeforeAbsence && isExplicitlyAbsent -> {
                     // During the post-boot settling grace window before the slot has stabilized as PRESENT,
                     // an early SIM_STATE_CHANGED / subscription callback reporting ABSENT is treated as
                     // transient modem initialization—never as a confirmed powered-on SIM_REMOVED!
@@ -362,7 +374,7 @@ class SimStatusManager(
                             slotAvailability = AVAILABILITY_UNKNOWN,
                             slotStateClassification = SLOT_STATE_TEMPORARILY_UNAVAILABLE,
                             statusSeverity = "AMBER",
-                            lastStateChangeAtMs = prevChangedAt,
+                            lastStateChangeAtMs = confirmedPrevChangedAt,
                             lastCheckAtMs = nowMs
                         )
                         enrichedSlots.add(settlingSlot)
@@ -378,7 +390,7 @@ class SimStatusManager(
 
                     if (isBootCheck) {
                         // Phase 4: SIM absent upon device boot is classified as SECURITY_REVIEW / OFFLINE, NOT confirmed live removal!
-                        val summary = "SIM STATE UNKNOWN – DEVICE WAS OFFLINE. Previous SIM (${previous.carrierName}, ${previous.telecomProviderCategory}) absent on ${updatedSlot.slotLabel} following boot. Physical removal during offline period requires IT verification."
+                        val summary = "SIM STATE UNKNOWN – DEVICE WAS OFFLINE. Previous SIM (${confirmedPrev.carrierName}, ${confirmedPrev.telecomProviderCategory}) absent on ${updatedSlot.slotLabel} following boot. Physical removal during offline period requires IT verification."
                         val seq = auditLogManager.logEvent(
                             deviceId = deviceId,
                             eventType = AuditLogManager.EventTypes.SIM_STATE_UNKNOWN_OFFLINE,
@@ -390,7 +402,7 @@ class SimStatusManager(
                             eventCategory = AuditLogManager.Categories.SECURITY_REVIEW,
                             previousState = SLOT_STATE_PRESENT,
                             currentState = SLOT_STATE_EMPTY,
-                            lastKnownValidAtMs = prevChangedAt,
+                            lastKnownValidAtMs = confirmedPrevChangedAt,
                             confidenceStatus = CONFIDENCE_INFERRED
                         )
                         val existingOfflineForSlot = dao.getActiveAlertsByType(
@@ -414,11 +426,11 @@ class SimStatusManager(
                             deviceId = deviceId,
                             slot = updatedSlot,
                             eventType = AuditLogManager.EventTypes.SIM_STATE_UNKNOWN_OFFLINE,
-                            prevIdentity = buildPreviousIdentitySummary(previous),
+                            prevIdentity = buildPreviousIdentitySummary(confirmedPrev),
                             newIdentity = "EMPTY / NO SIM PRESENT (Post-Boot)",
-                            prevProvider = previous.telecomProviderCategory,
+                            prevProvider = confirmedPrev.telecomProviderCategory,
                             newProvider = "None",
-                            prevPhone = previous.phoneNumberLabel,
+                            prevPhone = confirmedPrev.phoneNumberLabel,
                             newPhone = PHONE_UNAVAILABLE_TEXT,
                             nowMs = nowMs,
                             detectionMethod = detectionMethod,
@@ -432,8 +444,8 @@ class SimStatusManager(
                         val reportText = buildString {
                             append("CONFIRMED SIM REMOVAL – DEVICE POWERED ON. Physical SIM removal detected on ${updatedSlot.slotLabel} via $detectionMethod ($confidence). ")
                             append("Current: ${updatedSlot.slotAvailability} (${updatedSlot.simStateLabel}). ")
-                            append("Previous SIM: Provider=${previous.telecomProviderCategory} (${previous.carrierName}), ")
-                            append("SubID=${previous.subscriptionIdLabel}, Phone=${previous.phoneNumberLabel}, ICCID=${previous.simIdentifierLabel}.")
+                            append("Previous SIM: Provider=${confirmedPrev.telecomProviderCategory} (${confirmedPrev.carrierName}), ")
+                            append("SubID=${confirmedPrev.subscriptionIdLabel}, Phone=${confirmedPrev.phoneNumberLabel}, ICCID=${confirmedPrev.simIdentifierLabel}.")
                         }
                         val seq = auditLogManager.logEvent(
                             deviceId = deviceId,
@@ -446,7 +458,7 @@ class SimStatusManager(
                             eventCategory = AuditLogManager.Categories.CONFIRMED_SECURITY_EVENT,
                             previousState = SLOT_STATE_PRESENT,
                             currentState = SLOT_STATE_EMPTY,
-                            lastKnownValidAtMs = prevChangedAt,
+                            lastKnownValidAtMs = confirmedPrevChangedAt,
                             confidenceStatus = confidence
                         )
                         dao.insertSecurityAlert(
@@ -465,11 +477,11 @@ class SimStatusManager(
                             deviceId = deviceId,
                             slot = updatedSlot,
                             eventType = AuditLogManager.EventTypes.SIM_REMOVED,
-                            prevIdentity = buildPreviousIdentitySummary(previous),
+                            prevIdentity = buildPreviousIdentitySummary(confirmedPrev),
                             newIdentity = "EMPTY / NO SIM PRESENT",
-                            prevProvider = previous.telecomProviderCategory,
+                            prevProvider = confirmedPrev.telecomProviderCategory,
                             newProvider = "None",
-                            prevPhone = previous.phoneNumberLabel,
+                            prevPhone = confirmedPrev.phoneNumberLabel,
                             newPhone = PHONE_UNAVAILABLE_TEXT,
                             nowMs = nowMs,
                             detectionMethod = detectionMethod,

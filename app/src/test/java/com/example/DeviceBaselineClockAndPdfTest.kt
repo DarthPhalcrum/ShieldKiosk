@@ -661,6 +661,10 @@ class DeviceBaselineClockAndPdfTest {
         assertTrue(pdfReport.pdfFile.exists())
         assertTrue(pdfReport.pdfFile.length() > 500L)
         assertTrue(pdfReport.pageCount >= 1)
+        assertEquals(PdfReportGenerator.AUDIT_REPORTS_CACHE_DIR, pdfReport.pdfFile.parentFile?.name)
+        assertEquals(64, pdfReport.pdfSha256Digest.length)
+        val headerBytes = pdfReport.pdfFile.readBytes().copyOfRange(0, 5)
+        assertEquals("%PDF-", String(headerBytes, Charsets.US_ASCII))
     }
 
     @Test
@@ -951,6 +955,7 @@ class DeviceBaselineClockAndPdfTest {
                     onRefreshTelemetry = {},
                     onLaunchApprovedApp = { _, app -> launchedCount++ },
                     onOpenApprovedAppInfo = { _, app -> appInfoRequestedPkg = app.packageName },
+                    onClearApprovedAppCache = { _, app -> appInfoRequestedPkg = app.packageName },
                     onInitiateManagedComm = { _, _ -> },
                     onExecuteOrBlockFunction = { _, _, _, exec -> exec() },
                     onOpenDocumentWorkspace = {},

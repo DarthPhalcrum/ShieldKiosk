@@ -90,6 +90,7 @@ import com.example.data.SimEventHistoryEntity
 import com.example.data.SimStateSnapshotEntity
 import com.example.policy.KioskPolicyManager
 import com.example.reporting.PdfReportGenerator
+import com.example.telemetry.AppCacheMaintenanceManager
 import com.example.telemetry.AppDataUsageManager
 import com.example.telemetry.DataUsageManager
 import com.example.ui.theme.LocalKioskRoleColors
@@ -146,9 +147,9 @@ fun AdminConsoleScreen(
     onRegisterItSimNumber: (Int, String, String, String) -> Unit = { _, _, _, _ -> },
     onRegisterOrReplaceSim: (Int, String, String, String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
     appCacheClearEvents: List<AppCacheClearEventEntity> = emptyList(),
-    onClearApprovedAppCache: (Activity?, KioskPolicyManager.InstalledAppItem) -> Unit = { _, _ -> },
-    onClearSelfCache: () -> Unit = {},
-    onOpenSystemCacheOptimization: (Activity?) -> Unit = {},
+    onClearApprovedAppCache: (Activity?, KioskPolicyManager.InstalledAppItem) -> Unit,
+    onClearSelfCache: () -> Unit,
+    onOpenSystemCacheOptimization: (Activity?) -> Unit,
     onUpdateDeviceIdentifiers: (String, String) -> Unit = { _, _ -> },
     onToggleAllowManualNumbers: (Boolean) -> Unit = {},
     onUpdateSecurityHoldPolicy: (Boolean, Boolean, Boolean, Boolean, Boolean, String) -> Unit = { _, _, _, _, _, _ -> },
@@ -907,9 +908,9 @@ private fun AdminAppsAllowlistTab(
     allowInstallWorkflows: Boolean,
     cacheClearEvents: List<AppCacheClearEventEntity> = emptyList(),
     onToggleApp: (String, String, Boolean) -> Unit,
-    onClearApprovedAppCache: (KioskPolicyManager.InstalledAppItem) -> Unit = {},
-    onClearSelfCache: () -> Unit = {},
-    onOpenSystemCacheOptimization: () -> Unit = {},
+    onClearApprovedAppCache: (KioskPolicyManager.InstalledAppItem) -> Unit,
+    onClearSelfCache: () -> Unit,
+    onOpenSystemCacheOptimization: () -> Unit,
     onToggleInstallWorkflows: (Boolean) -> Unit
 ) {
     val roles = LocalKioskRoleColors.current
@@ -922,13 +923,19 @@ private fun AdminAppsAllowlistTab(
     }
     val latestCacheByPkg = cacheClearEvents
         .groupBy { it.packageName }
-        .mapValues { (_, list) -> list.maxByOrNull { it.completedAtMs.coerceAtLeast(it.initiatedAtMs) } }
+        .mapValues { (_, list) ->
+            list.maxWithOrNull(
+                compareBy<AppCacheClearEventEntity> { it.completedAtMs.coerceAtLeast(it.initiatedAtMs) }
+                    .thenBy { it.id }
+            )
+        }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxWidth()
             .widthIn(max = 760.dp)
-            .padding(14.dp),
+            .padding(14.dp)
+            .testTag("admin_apps_allowlist_lazy_list"),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
@@ -1075,11 +1082,18 @@ private fun AdminAppsAllowlistTab(
                                 )
                             }
                             if (lastClear != null) {
-                                val ts = if (lastClear.completedAtMs > 0L) lastClear.completedAtMs else lastClear.initiatedAtMs
                                 Text(
-                                    text = "Last Cache Clear: ${PdfReportGenerator.formatFullTimestamp(ts)} (${lastClear.verificationStatus})",
+                                    text = AppCacheMaintenanceManager.formatCacheMaintenanceStatusLabel(
+                                        event = lastClear,
+                                        timestampFormatter = PdfReportGenerator::formatFullTimestamp
+                                    ),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (AppCacheMaintenanceManager.isVerifiedCacheClear(lastClear)) {
+                                        StatusVerifiedGreen
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.testTag("admin_last_cache_clear_${app.packageName}")
                                 )
                             }
                         }

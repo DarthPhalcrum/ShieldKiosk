@@ -113,6 +113,14 @@ interface KioskDao {
     )
     suspend fun getLastPresentSimSnapshotForSlot(slotIndex: Int): SimStateSnapshotEntity?
 
+    @Query(
+        "SELECT * FROM sim_state_snapshots WHERE slotIndex = :slotIndex AND (isSimPresent = 1 OR simStateCode = :absentStateCode) ORDER BY id DESC LIMIT 1"
+    )
+    suspend fun getLatestConfirmedPresenceSnapshotForSlot(
+        slotIndex: Int,
+        absentStateCode: Int = android.telephony.TelephonyManager.SIM_STATE_ABSENT
+    ): SimStateSnapshotEntity?
+
     @Query("SELECT * FROM sim_state_snapshots ORDER BY observedAtMs DESC LIMIT :limit")
     fun observeRecentSimSnapshots(limit: Int = 30): Flow<List<SimStateSnapshotEntity>>
 
@@ -396,6 +404,17 @@ interface KioskDao {
     @Query("SELECT * FROM app_cache_clear_events ORDER BY initiatedAtMs DESC LIMIT :limit")
     suspend fun getRecentAppCacheClearEventsOnce(limit: Int = 100): List<AppCacheClearEventEntity>
 
-    @Query("SELECT * FROM app_cache_clear_events WHERE packageName = :packageName ORDER BY initiatedAtMs DESC LIMIT 1")
+    @Query("SELECT * FROM app_cache_clear_events WHERE packageName = :packageName ORDER BY initiatedAtMs DESC, id DESC LIMIT 1")
     suspend fun getLatestCacheClearForPackage(packageName: String): AppCacheClearEventEntity?
+
+    @Query(
+        """
+        SELECT * FROM app_cache_clear_events
+        WHERE verificationStatus = :pendingStatus
+        ORDER BY initiatedAtMs DESC, id DESC
+        """
+    )
+    suspend fun getPendingAppCacheClearEventsOnce(
+        pendingStatus: String = "PENDING_USER_ACTION"
+    ): List<AppCacheClearEventEntity>
 }

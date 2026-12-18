@@ -3,8 +3,10 @@ package com.example
 import android.app.Activity
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -136,6 +138,11 @@ fun ShieldKioskRootApp(
 
     val context = LocalContext.current
     val activity = context as? Activity
+    val systemCacheResultLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        viewModel.onSystemStorageCacheResult(result.resultCode)
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, activity) {
@@ -229,7 +236,11 @@ fun ShieldKioskRootApp(
                     appCacheClearEvents = appCacheClearEvents,
                     onClearApprovedAppCache = { act, app -> viewModel.clearApprovedAppCache(act, app) },
                     onClearSelfCache = viewModel::clearShieldKioskOwnCache,
-                    onOpenSystemCacheOptimization = { act -> viewModel.openSystemStorageCacheOptimization(act) },
+                    onOpenSystemCacheOptimization = { act ->
+                        viewModel.openSystemStorageCacheOptimization(act) { intent ->
+                            systemCacheResultLauncher.launch(intent)
+                        }
+                    },
                     onUpdateDeviceIdentifiers = viewModel::updateDeviceIdentifiers,
                     onToggleAllowManualNumbers = viewModel::setAllowManualDestinationNumbers,
                     onUpdateSecurityHoldPolicy = viewModel::updateSecurityHoldPolicy,

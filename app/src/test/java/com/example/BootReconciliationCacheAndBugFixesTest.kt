@@ -283,14 +283,22 @@ class BootReconciliationCacheAndBugFixesTest {
         }
         assertEquals(2, dao.getActiveAlertsByType(AuditLogManager.EventTypes.SIM_STATE_UNKNOWN_OFFLINE).size)
 
-        // Boot reconciliation with exact same SIM must resolve ALL open offline alerts AND save observedAtMs >= lastStateChangeAtMs
-        Thread.sleep(10)
+        // Boot reconciliation with exact same SIM must resolve ALL open offline alerts AND save observedAtMs > lastStateChangeAtMs
+        Thread.sleep(15)
         simMgr.inspectSimAndDetectChanges("TPS-SNAP-TS", SimStatusManager.METHOD_BOOT_RECONCILIATION)
         val afterBootSnap = dao.getLatestSimSnapshotForSlot(0)!!
         assertTrue(
-            "Case 3 must store current wall time in observedAtMs (not swapped with prevChangedAt)",
-            afterBootSnap.observedAtMs >= initialSnap.observedAtMs &&
-                afterBootSnap.observedAtMs >= afterBootSnap.lastStateChangeAtMs
+            "Case 3 must advance observedAtMs to current wall time",
+            afterBootSnap.observedAtMs > initialSnap.observedAtMs
+        )
+        assertEquals(
+            "Case 3 must preserve original lastStateChangeAtMs unchanged",
+            initialSnap.lastStateChangeAtMs,
+            afterBootSnap.lastStateChangeAtMs
+        )
+        assertTrue(
+            "Case 3 observedAtMs must strictly exceed preserved lastStateChangeAtMs (not swapped)",
+            afterBootSnap.observedAtMs > afterBootSnap.lastStateChangeAtMs
         )
         assertEquals(
             "All duplicate SIM_STATE_UNKNOWN_OFFLINE alerts for SIM SLOT 1 must auto-resolve",
@@ -463,7 +471,11 @@ class BootReconciliationCacheAndBugFixesTest {
         assertNotNull(unverifiedComp)
         assertEquals(AppCacheMaintenanceManager.STATUS_COMPLETED_UNVERIFIED_NO_USAGE_ACCESS, unverifiedComp!!.verificationStatus)
 
-        // 4. Direct self-cache clear of ShieldKiosk's own cacheDir deletes temp files and timestamps freed bytes
+        // 4. Direct self-cache clear deletes temp files while preserving cacheDir/audit_reports
+        val auditReportsDir = File(context.cacheDir, PdfReportGenerator.AUDIT_REPORTS_CACHE_DIR).apply { mkdirs() }
+        val preservedReport = File(auditReportsDir, "keep_me_report.pdf").apply {
+            writeText("%PDF-1.4 preserved")
+        }
         val dummyCacheFile = File(context.cacheDir, "temp_cache_test.tmp").apply {
             writeBytes(ByteArray(4096) { 7 })
         }
@@ -472,6 +484,8 @@ class BootReconciliationCacheAndBugFixesTest {
         assertEquals(AppCacheMaintenanceManager.STATUS_SELF_CACHE_CLEARED, selfRes.verificationStatus)
         assertTrue("Self cache clear must free temp bytes", selfRes.bytesFreed >= 4096L)
         assertFalse(dummyCacheFile.exists())
+        assertTrue("Self cache clear must preserve audit_reports directory", preservedReport.exists())
+        assertEquals("%PDF-1.4 preserved", preservedReport.readText())
 
         // 5. Verify Room ledger, SHA-256 chain integrity, AND Section F in CSV & PDF diagnostic reports
         val storedEvents = dao.getRecentAppCacheClearEventsOnce(20)
@@ -510,7 +524,12 @@ class BootReconciliationCacheAndBugFixesTest {
             auditEvents = dao.getAllAuditEventsAscending(),
             cacheClearEvents = storedEvents
         )
-        assertTrue(pdf.pdfFile.exists() && pdf.pdfFile.length() > 0L)
+        assertTrue(pdf.pdfFile.exists() && pdf.pdfFile.length() > 100L)
+        assertEquals(PdfReportGenerator.AUDIT_REPORTS_CACHE_DIR, pdf.pdfFile.parentFile?.name)
+        assertTrue(pdf.pageCount >= 1)
+        assertEquals(64, pdf.pdfSha256Digest.length)
+        val pdfBytes = pdf.pdfFile.readBytes()
+        assertEquals("%PDF-", String(pdfBytes.copyOfRange(0, 5), Charsets.US_ASCII))
     }
 
     @Test
@@ -684,6 +703,29 @@ class BootReconciliationCacheAndBugFixesTest {
                 status = "ACTIVE"
             ).isSuccess
         )
+        // 1b. Updating notes only (even when dialog forwards default oldSimStatus="REPLACED") must NOT create a false replacement record
+        assertTrue(
+            commMgr.registerItCompanySimNumber(
+                slotIndex = 0,
+                slotLabel = "SIM SLOT 1",
+                registeredNumber = "+263771111111",
+                adminIdentity = "IT_LEAD",
+                notes = "Updated note only",
+                deviceId = "TPS-AUDIT-1",
+                iccid = "89263011111111111111",
+                carrier = "Econet",
+                status = "ACTIVE",
+                replacementReason = "",
+                oldSimStatus = "REPLACED"
+            ).isSuccess
+        )
+        assertEquals(
+            "Editing notes with unchanged SIM identity must not create a false replacement record",
+            0,
+            dao.getSimReplacementHistoryOnce(10).size
+        )
+        assertEquals("Updated note only", dao.getItRegisteredSimBySlot(0)!!.notes)
+
         assertTrue(
             commMgr.registerItCompanySimNumber(
                 slotIndex = 0,
@@ -798,9 +840,13 @@ class BootReconciliationCacheAndBugFixesTest {
             simEvents = emptyList(),
             alerts = emptyList()
         )
-        assertTrue(deviceSimPdf.pdfFile.exists() && deviceSimPdf.pdfFile.length() > 0L)
+        assertTrue(deviceSimPdf.pdfFile.exists() && deviceSimPdf.pdfFile.length() > 100L)
+        assertEquals(PdfReportGenerator.AUDIT_REPORTS_CACHE_DIR, deviceSimPdf.pdfFile.parentFile?.name)
         assertTrue(deviceSimPdf.pageCount >= 1)
         assertEquals(64, deviceSimPdf.pdfSha256Digest.length)
+        val deviceSimPdfBytes = deviceSimPdf.pdfFile.readBytes()
+        assertEquals("%PDF-", String(deviceSimPdfBytes.copyOfRange(0, 5), Charsets.US_ASCII))
+        assertTrue(String(deviceSimPdfBytes, Charsets.ISO_8859_1).contains("%%EOF"))
 
         val deviceSimCsv = CsvReportGenerator(context).generateDeviceAndSimReportCsv(
             config = lockedCfg,

@@ -399,7 +399,8 @@ class DeviceBaselineAndClockManager(
             }
 
             val equivalentTimezone = areTimezonesEquivalent(prevTzId, nowTzId, nowWallMs)
-            val settledBackToBaseline = isUtcOrGmtTimezone(prevTzId) &&
+            val settledBackToBaseline = isRebootOrSettling &&
+                isUtcOrGmtTimezone(prevTzId) &&
                 existing.baselineTimezoneId.isNotBlank() &&
                 areTimezonesEquivalent(nowTzId, existing.baselineTimezoneId, nowWallMs)
 

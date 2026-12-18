@@ -328,7 +328,8 @@ abstract class KioskDatabase : RoomDatabase() {
         val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // 1. Add manual destination policy & manual device serial/asset overrides to policy_config
-                db.execSQL("ALTER TABLE policy_config ADD COLUMN allowManualDestinationNumbers INTEGER NOT NULL DEFAULT 1")
+                // Fail-closed (0 = false) on v6->v7 upgrades so existing kiosks do not silently open freeform dialing
+                db.execSQL("ALTER TABLE policy_config ADD COLUMN allowManualDestinationNumbers INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE policy_config ADD COLUMN manualDeviceSerial TEXT NOT NULL DEFAULT ''")
                 db.execSQL("ALTER TABLE policy_config ADD COLUMN manualAssetTag TEXT NOT NULL DEFAULT ''")
 

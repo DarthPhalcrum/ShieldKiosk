@@ -68,7 +68,7 @@ class CsvReportGenerator(private val context: Context) {
         deviceBaseline: DeviceBaselineEntity? = null,
         cacheClearEvents: List<AppCacheClearEventEntity> = emptyList()
     ): GeneratedCsvReport = withContext(Dispatchers.IO) {
-        val reportsDir = File(context.cacheDir, "audit_reports").apply { mkdirs() }
+        val reportsDir = File(context.cacheDir, PdfReportGenerator.AUDIT_REPORTS_CACHE_DIR).apply { mkdirs() }
         val nowMs = System.currentTimeMillis()
         val fileStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(nowMs))
         val safeDevId = config.deviceId.replace(Regex("[^A-Za-z0-9_-]"), "_")
@@ -330,7 +330,7 @@ class CsvReportGenerator(private val context: Context) {
         simEvents: List<SimEventHistoryEntity>,
         alerts: List<SecurityAlertEntity>
     ): GeneratedCsvReport = withContext(Dispatchers.IO) {
-        val reportsDir = File(context.cacheDir, "audit_reports").apply { mkdirs() }
+        val reportsDir = File(context.cacheDir, PdfReportGenerator.AUDIT_REPORTS_CACHE_DIR).apply { mkdirs() }
         val nowMs = System.currentTimeMillis()
         val fileStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(nowMs))
         val safeDevId = config.deviceId.replace(Regex("[^A-Za-z0-9_-]"), "_")

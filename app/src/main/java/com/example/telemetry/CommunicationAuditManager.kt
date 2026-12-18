@@ -53,10 +53,14 @@ class CommunicationAuditManager(
     private val context: Context,
     private val dao: KioskDao,
     private val auditLogManager: AuditLogManager,
-    private val ioScope: CoroutineScope
+    private val ioScope: CoroutineScope,
+    private val preDialStartTimeoutMs: Long = DEFAULT_PRE_DIAL_START_TIMEOUT_MS,
+    private val maxCallObserveMs: Long = MAX_CALL_OBSERVE_MS
 ) {
     private val appContext = context.applicationContext
     private val activeCallTimeoutJobs = ConcurrentHashMap<Long, Job>()
+    private val activePreDialTimeoutJobs = ConcurrentHashMap<Long, Job>()
+    private val activeCallUnregisters = ConcurrentHashMap<Long, () -> Unit>()
 
     // Track active call listeners by communication log ID
     private val activeCalls = ConcurrentHashMap<Long, CallStateTracker>()
@@ -82,6 +86,7 @@ class CommunicationAuditManager(
         val logId: Long,
         val destinationNumber: String,
         val initiatedAtMs: Long,
+        val isDirectCall: Boolean = false,
         var offhookStartMs: Long = 0L,
         var isConnected: Boolean = false,
         var hasSeenNonIdleState: Boolean = false
@@ -290,14 +295,19 @@ class CommunicationAuditManager(
             )
         }
 
-        // Start call duration & outcome state listener
-        observeCallProgressIfPermitted(logId = logId, destinationNumber = sanitized, initiatedAtMs = nowMs)
-
         // Build appropriate calling Intent: ACTION_CALL if CALL_PHONE is granted, else ACTION_DIAL
         val hasCallPhone = ContextCompat.checkSelfPermission(
             appContext,
             Manifest.permission.CALL_PHONE
         ) == PackageManager.PERMISSION_GRANTED
+
+        // Start call duration & outcome state listener (with bounded pre-dial timeout for unstarted dials)
+        observeCallProgressIfPermitted(
+            logId = logId,
+            destinationNumber = sanitized,
+            initiatedAtMs = nowMs,
+            isDirectCall = hasCallPhone
+        )
 
         val callIntent = if (hasCallPhone) {
             Intent(Intent.ACTION_CALL, Uri.parse("tel:${Uri.encode(sanitized)}"))
@@ -319,11 +329,46 @@ class CommunicationAuditManager(
         )
     }
 
+    internal fun activeTrackedCallIds(): Set<Long> = activeCalls.keys.toSet()
+
+    /**
+     * Closes any outbound call/dial tracker that never left `CALL_STATE_IDLE` (for example when
+     * `ACTION_DIAL` opened the dialer and the operator returned to ShieldKiosk without dialing).
+     * Prevents abandoned dial trackers from staying registered and corrupting later unrelated calls.
+     */
+    fun cancelUnstartedDialTrackersOnReturn() {
+        val tm = appContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        val hasPhonePerm = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.READ_PHONE_STATE
+        ) == PackageManager.PERMISSION_GRANTED
+        @Suppress("DEPRECATION")
+        val modemIdle = if (tm != null && hasPhonePerm) {
+            runCatching { tm.callState == TelephonyManager.CALL_STATE_IDLE }.getOrDefault(true)
+        } else {
+            true
+        }
+
+        activeCalls.values.toList().forEach { tracker ->
+            val shouldClose = synchronized(tracker) {
+                !tracker.hasSeenNonIdleState && (!tracker.isDirectCall || modemIdle)
+            }
+            if (shouldClose) {
+                closeUnstartedTracker(tracker.logId, reasonOutcome = "CANCELLED_BEFORE_DIAL")
+            }
+        }
+    }
+
     /**
      * Watches radio call state (`OFFHOOK` -> `CONNECTED`, `IDLE` -> `ENDED` with duration)
      * without recording audio, updating the specific `logId` row in SQLite.
      */
-    private fun observeCallProgressIfPermitted(logId: Long, destinationNumber: String, initiatedAtMs: Long) {
+    private fun observeCallProgressIfPermitted(
+        logId: Long,
+        destinationNumber: String,
+        initiatedAtMs: Long,
+        isDirectCall: Boolean
+    ) {
         val hasPhonePerm = ContextCompat.checkSelfPermission(
             appContext,
             Manifest.permission.READ_PHONE_STATE
@@ -331,8 +376,12 @@ class CommunicationAuditManager(
         if (!hasPhonePerm) return
 
         val tm = appContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
-        val tracker = CallStateTracker(logId, destinationNumber, initiatedAtMs)
-        activeCalls[logId] = tracker
+        val tracker = CallStateTracker(
+            logId = logId,
+            destinationNumber = destinationNumber,
+            initiatedAtMs = initiatedAtMs,
+            isDirectCall = isDirectCall
+        )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
@@ -344,12 +393,8 @@ class CommunicationAuditManager(
             }
             runCatching {
                 tm.registerTelephonyCallback(appContext.mainExecutor, callback)
-                activeCallTimeoutJobs.remove(logId)?.cancel()
-                activeCallTimeoutJobs[logId] = ioScope.launch {
-                    delay(MAX_CALL_OBSERVE_MS)
+                registerTrackerAndScheduleTimeouts(tracker) {
                     runCatching { tm.unregisterTelephonyCallback(callback) }
-                    activeCalls.remove(logId)
-                    activeCallTimeoutJobs.remove(logId)
                 }
             }
         } else {
@@ -366,16 +411,82 @@ class CommunicationAuditManager(
             runCatching {
                 @Suppress("DEPRECATION")
                 tm.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
-                activeCallTimeoutJobs.remove(logId)?.cancel()
-                activeCallTimeoutJobs[logId] = ioScope.launch {
-                    delay(MAX_CALL_OBSERVE_MS)
+                registerTrackerAndScheduleTimeouts(tracker) {
                     @Suppress("DEPRECATION")
                     runCatching { tm.listen(listener, PhoneStateListener.LISTEN_NONE) }
-                    activeCalls.remove(logId)
-                    activeCallTimeoutJobs.remove(logId)
                 }
             }
         }
+    }
+
+    internal fun registerTrackerAndScheduleTimeouts(
+        tracker: CallStateTracker,
+        unregister: () -> Unit
+    ) {
+        // Close any lingering unstarted dial tracker before registering a new call so an
+        // abandoned ACTION_DIAL attempt can never absorb a later call's OFFHOOK/IDLE events.
+        activeCalls.values.toList().forEach { existing ->
+            val unstarted = synchronized(existing) { !existing.hasSeenNonIdleState }
+            if (existing.logId != tracker.logId && unstarted) {
+                closeUnstartedTracker(existing.logId, reasonOutcome = "SUPERSEDED_UNSTARTED")
+            }
+        }
+
+        val logId = tracker.logId
+        activeCalls[logId] = tracker
+        activeCallUnregisters[logId] = unregister
+
+        activePreDialTimeoutJobs.remove(logId)?.cancel()
+        activePreDialTimeoutJobs[logId] = ioScope.launch {
+            delay(preDialStartTimeoutMs)
+            val stillUnstarted = synchronized(tracker) { !tracker.hasSeenNonIdleState }
+            if (stillUnstarted) {
+                closeUnstartedTracker(logId, reasonOutcome = "NOT_STARTED", cancelPreDialJob = false)
+            }
+        }
+
+        activeCallTimeoutJobs.remove(logId)?.cancel()
+        activeCallTimeoutJobs[logId] = ioScope.launch {
+            delay(maxCallObserveMs)
+            cleanupTrackerResources(logId, cancelMaxObserveJob = false)
+        }
+    }
+
+    private fun closeUnstartedTracker(
+        logId: Long,
+        reasonOutcome: String,
+        cancelPreDialJob: Boolean = true
+    ) {
+        val tracker = activeCalls[logId] ?: return
+        val removed = synchronized(tracker) {
+            if (tracker.hasSeenNonIdleState) return
+            activeCalls.remove(logId)
+        } ?: return
+
+        cleanupTrackerResources(removed.logId, cancelPreDialJob = cancelPreDialJob)
+        val endMs = System.currentTimeMillis()
+        ioScope.launch {
+            dao.updateCallCompletionMetadata(
+                id = removed.logId,
+                terminatedAtMs = endMs,
+                durationSeconds = 0L,
+                initiationResult = "CANCELLED_BEFORE_DIAL",
+                callOutcome = reasonOutcome
+            )
+        }
+    }
+
+    private fun cleanupTrackerResources(
+        logId: Long,
+        cancelPreDialJob: Boolean = true,
+        cancelMaxObserveJob: Boolean = true
+    ) {
+        activeCalls.remove(logId)
+        val preDialJob = activePreDialTimeoutJobs.remove(logId)
+        if (cancelPreDialJob) preDialJob?.cancel()
+        val maxJob = activeCallTimeoutJobs.remove(logId)
+        if (cancelMaxObserveJob) maxJob?.cancel()
+        activeCallUnregisters.remove(logId)?.invoke()
     }
 
     internal fun handleCallStateTransition(
@@ -385,13 +496,24 @@ class CommunicationAuditManager(
     ) {
         when (state) {
             TelephonyManager.CALL_STATE_RINGING -> {
-                tracker.hasSeenNonIdleState = true
+                synchronized(tracker) {
+                    tracker.hasSeenNonIdleState = true
+                }
+                activePreDialTimeoutJobs.remove(tracker.logId)?.cancel()
             }
             TelephonyManager.CALL_STATE_OFFHOOK -> {
-                tracker.hasSeenNonIdleState = true
-                if (tracker.offhookStartMs == 0L) {
-                    tracker.offhookStartMs = System.currentTimeMillis()
-                    tracker.isConnected = true
+                val shouldMarkConnected = synchronized(tracker) {
+                    tracker.hasSeenNonIdleState = true
+                    if (tracker.offhookStartMs == 0L) {
+                        tracker.offhookStartMs = System.currentTimeMillis()
+                        tracker.isConnected = true
+                        true
+                    } else {
+                        false
+                    }
+                }
+                activePreDialTimeoutJobs.remove(tracker.logId)?.cancel()
+                if (shouldMarkConnected) {
                     ioScope.launch {
                         dao.updateCallCompletionMetadata(
                             id = tracker.logId,
@@ -407,15 +529,18 @@ class CommunicationAuditManager(
                 // Android delivers an initial sticky CALL_STATE_IDLE immediately upon registering
                 // a TelephonyCallback / PhoneStateListener before the call even begins dialing!
                 // Ignore that initial IDLE until the modem has entered RINGING or OFFHOOK.
-                if (!tracker.hasSeenNonIdleState) {
-                    return
+                val completionSnapshot = synchronized(tracker) {
+                    if (!tracker.hasSeenNonIdleState) {
+                        return
+                    }
+                    Pair(tracker.offhookStartMs, tracker.isConnected)
                 }
                 val endMs = System.currentTimeMillis()
-                val durSec = if (tracker.offhookStartMs > 0L) {
-                    ((endMs - tracker.offhookStartMs) / 1000L).coerceAtLeast(1L)
+                val durSec = if (completionSnapshot.first > 0L) {
+                    ((endMs - completionSnapshot.first) / 1000L).coerceAtLeast(1L)
                 } else 0L
 
-                val outcome = if (tracker.isConnected) "ANSWERED" else "UNANSWERED_OR_CANCELLED"
+                val outcome = if (completionSnapshot.second) "ANSWERED" else "UNANSWERED_OR_CANCELLED"
                 ioScope.launch {
                     dao.updateCallCompletionMetadata(
                         id = tracker.logId,
@@ -426,7 +551,9 @@ class CommunicationAuditManager(
                     )
                 }
                 activeCalls.remove(tracker.logId)
+                activePreDialTimeoutJobs.remove(tracker.logId)?.cancel()
                 activeCallTimeoutJobs.remove(tracker.logId)?.cancel()
+                activeCallUnregisters.remove(tracker.logId)
                 onComplete()
             }
         }
@@ -653,24 +780,30 @@ class CommunicationAuditManager(
                 val logId = intent?.getLongExtra(EXTRA_LOG_ID, -1L) ?: return
                 if (logId <= 0L) return
                 val now = System.currentTimeMillis()
+                val rc = resultCode
+                val pending = goAsync()
 
-                val (submissionResult, failure) = when (resultCode) {
+                val (submissionResult, failure) = when (rc) {
                     Activity.RESULT_OK -> "SUBMITTED" to ""
                     SmsManager.RESULT_ERROR_GENERIC_FAILURE -> "FAILED" to "Generic carrier/radio failure"
                     SmsManager.RESULT_ERROR_NO_SERVICE -> "FAILED" to "No cellular service"
                     SmsManager.RESULT_ERROR_NULL_PDU -> "FAILED" to "Null PDU"
                     SmsManager.RESULT_ERROR_RADIO_OFF -> "FAILED" to "Radio off (Airplane mode)"
-                    else -> "FAILED" to "Result code: $resultCode"
+                    else -> "FAILED" to "Result code: $rc"
                 }
 
                 ioScope.launch {
-                    dao.updateSmsStatusMetadata(
-                        id = logId,
-                        submissionResult = submissionResult,
-                        deliveryResult = if (submissionResult == "SUBMITTED") "DELIVERY_PENDING" else "DELIVERY_FAILED",
-                        failureReason = failure,
-                        confirmationAtMs = now
-                    )
+                    try {
+                        dao.updateSmsStatusMetadata(
+                            id = logId,
+                            submissionResult = submissionResult,
+                            deliveryResult = if (submissionResult == "SUBMITTED") "DELIVERY_PENDING" else "DELIVERY_FAILED",
+                            failureReason = failure,
+                            confirmationAtMs = now
+                        )
+                    } finally {
+                        runCatching { pending?.finish() }
+                    }
                 }
             }
         }
@@ -680,21 +813,27 @@ class CommunicationAuditManager(
                 val logId = intent?.getLongExtra(EXTRA_LOG_ID, -1L) ?: return
                 if (logId <= 0L) return
                 val now = System.currentTimeMillis()
+                val rc = resultCode
+                val pending = goAsync()
 
-                val deliveryStatus = if (resultCode == Activity.RESULT_OK) {
+                val deliveryStatus = if (rc == Activity.RESULT_OK) {
                     "DELIVERY_CONFIRMED"
                 } else {
                     "DELIVERY_FAILED"
                 }
 
                 ioScope.launch {
-                    dao.updateSmsStatusMetadata(
-                        id = logId,
-                        submissionResult = "SUBMITTED",
-                        deliveryResult = deliveryStatus,
-                        failureReason = if (resultCode == Activity.RESULT_OK) "" else "Carrier reported delivery failed",
-                        confirmationAtMs = now
-                    )
+                    try {
+                        dao.updateSmsStatusMetadata(
+                            id = logId,
+                            submissionResult = "SUBMITTED",
+                            deliveryResult = deliveryStatus,
+                            failureReason = if (rc == Activity.RESULT_OK) "" else "Carrier reported delivery failed",
+                            confirmationAtMs = now
+                        )
+                    } finally {
+                        runCatching { pending?.finish() }
+                    }
                 }
             }
         }
@@ -860,16 +999,21 @@ class CommunicationAuditManager(
 
         val now = System.currentTimeMillis()
         val previousSim = dao.getItRegisteredSimBySlot(slotIndex)
+        val cleanIccid = iccid.trim()
+        val cleanCarrier = carrier.trim()
+        val cleanReason = replacementReason.trim()
 
+        // Decide whether this save is a physical SIM replacement based on actual SIM identity
+        // changes or an explicit replacement reason/status—never on `oldSimStatus` alone (which
+        // is metadata used only after replacement is confirmed).
         val isReplacement = previousSim != null && (
             previousSim.registeredNumber != cleanNumber ||
-            (iccid.isNotBlank() && previousSim.iccid.isNotBlank() && previousSim.iccid != iccid) ||
-            replacementReason.isNotBlank() ||
-            oldSimStatus.isNotBlank() ||
+            (cleanIccid.isNotBlank() && previousSim.iccid.isNotBlank() && previousSim.iccid != cleanIccid) ||
+            cleanReason.isNotBlank() ||
             status == "REPLACED"
         )
 
-        if (isReplacement && previousSim != null) {
+        if (isReplacement) {
             val resolvedOldStatus = oldSimStatus.trim().ifBlank {
                 if (status == "REPLACED") "REPLACED" else previousSim.status
             }
@@ -883,9 +1027,9 @@ class CommunicationAuditManager(
                 oldCarrier = previousSim.carrier,
                 oldSimStatus = resolvedOldStatus,
                 newPhoneNumber = cleanNumber,
-                newIccid = iccid.trim(),
-                newCarrier = carrier.trim(),
-                reason = replacementReason.ifBlank { "SIM card replacement by IT" },
+                newIccid = cleanIccid,
+                newCarrier = cleanCarrier,
+                reason = cleanReason.ifBlank { "SIM card replacement by IT" },
                 adminIdentity = adminIdentity,
                 replacedAtMs = now,
                 notes = notes.trim()
@@ -929,6 +1073,7 @@ class CommunicationAuditManager(
     }
 
     companion object {
+        const val DEFAULT_PRE_DIAL_START_TIMEOUT_MS = 45_000L // 45s bounded pre-dial timeout for unstarted dials
         private const val MAX_CALL_OBSERVE_MS = 2 * 60 * 60 * 1000L // 2h auto-unregister safety
         private val EMERGENCY_NUMBERS = setOf("911", "112", "999", "000", "10111", "10177")
 

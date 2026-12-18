@@ -117,6 +117,7 @@ import com.example.data.SecurityAlertEntity
 import com.example.policy.KioskPolicyManager
 import com.example.reporting.PdfReportGenerator
 import com.example.sync.OfflineSyncEngine
+import com.example.telemetry.AppCacheMaintenanceManager
 import com.example.telemetry.CommunicationAuditManager
 import com.example.telemetry.DataUsageManager
 import com.example.telemetry.DeviceStatusManager
@@ -165,9 +166,9 @@ fun KioskDashboardScreen(
     onMarkExternalIntent: (Long) -> Unit,
     onRefreshTelemetry: () -> Unit,
     onLaunchApprovedApp: (Activity?, KioskPolicyManager.InstalledAppItem) -> Unit,
-    onOpenApprovedAppInfo: (Activity?, KioskPolicyManager.InstalledAppItem) -> Unit = { _, _ -> },
+    onOpenApprovedAppInfo: (Activity?, KioskPolicyManager.InstalledAppItem) -> Unit,
     appCacheClearEvents: List<AppCacheClearEventEntity> = emptyList(),
-    onClearApprovedAppCache: (Activity?, KioskPolicyManager.InstalledAppItem) -> Unit = onOpenApprovedAppInfo,
+    onClearApprovedAppCache: (Activity?, KioskPolicyManager.InstalledAppItem) -> Unit,
     onInitiateManagedComm: (rawNumber: String, commType: String) -> Unit,
     onOpenCommunicationsHub: (initialTab: Int) -> Unit = {},
     onExecuteOrBlockFunction: (String, Boolean, Boolean, () -> Unit) -> Unit,
@@ -698,7 +699,12 @@ fun KioskDashboardScreen(
 
                             val latestCacheClearByPkg = remember(appCacheClearEvents) {
                                 appCacheClearEvents.groupBy { it.packageName }
-                                    .mapValues { (_, list) -> list.maxByOrNull { it.completedAtMs.coerceAtLeast(it.initiatedAtMs) } }
+                                    .mapValues { (_, list) ->
+                                        list.maxWithOrNull(
+                                            compareBy<AppCacheClearEventEntity> { it.completedAtMs.coerceAtLeast(it.initiatedAtMs) }
+                                                .thenBy { it.id }
+                                        )
+                                    }
                             }
                             displayedApprovedApps.forEach { appItem ->
                                 RichApprovedAppCard(
@@ -1612,17 +1618,18 @@ private fun RichApprovedAppCard(
     appItem: KioskPolicyManager.InstalledAppItem,
     lastCacheClearEvent: AppCacheClearEventEntity? = null,
     onLaunch: () -> Unit,
-    onOpenAppInfo: () -> Unit = {},
-    onClearCache: () -> Unit = onOpenAppInfo
+    onOpenAppInfo: () -> Unit,
+    onClearCache: () -> Unit
 ) {
     val roles = LocalKioskRoleColors.current
     val haptic = LocalHapticFeedback.current
     val bmp = remember(appItem.iconDrawable) { appItem.iconDrawable?.toComposeBitmap() }
     val lastClearLabel = remember(lastCacheClearEvent) {
         lastCacheClearEvent?.let { ev ->
-            val ts = if (ev.completedAtMs > 0L) ev.completedAtMs else ev.initiatedAtMs
-            val freedPart = if (ev.bytesFreed > 0L) " (-${DataUsageManager.formatDecimalBytes(ev.bytesFreed)})" else ""
-            "Last cache clear: ${PdfReportGenerator.formatFullTimestamp(ts)}$freedPart"
+            AppCacheMaintenanceManager.formatCacheMaintenanceStatusLabel(
+                event = ev,
+                timestampFormatter = PdfReportGenerator::formatFullTimestamp
+            )
         }
     }
 

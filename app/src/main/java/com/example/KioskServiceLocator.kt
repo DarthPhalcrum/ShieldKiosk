@@ -129,6 +129,8 @@ class KioskServiceLocator(context: Context) {
         @Volatile
         private var INSTANCE: KioskServiceLocator? = null
 
+        fun getInstanceOrNull(): KioskServiceLocator? = INSTANCE
+
         fun getInstance(context: Context): KioskServiceLocator {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: KioskServiceLocator(context).also { INSTANCE = it }

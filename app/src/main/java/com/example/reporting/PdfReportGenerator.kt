@@ -86,7 +86,7 @@ class PdfReportGenerator(private val context: Context) {
         deviceBaseline: DeviceBaselineEntity? = null,
         cacheClearEvents: List<AppCacheClearEventEntity> = emptyList()
     ): GeneratedPdfReport = withContext(Dispatchers.IO) {
-        val reportsDir = File(context.cacheDir, "audit_reports").apply { mkdirs() }
+        val reportsDir = File(context.cacheDir, AUDIT_REPORTS_CACHE_DIR).apply { mkdirs() }
         // Clean old PDF files (preserve freshly written companion CSV if present)
         reportsDir.listFiles()?.forEach { f ->
             if (f.name.endsWith(".pdf")) runCatching { f.delete() }
@@ -135,7 +135,8 @@ class PdfReportGenerator(private val context: Context) {
                 appUsageReport = appUsageReport,
                 securityHolds = securityHolds,
                 alerts = alerts,
-                auditEvents = auditEvents
+                auditEvents = auditEvents,
+                cacheClearEvents = cacheClearEvents
             )
         }
 
@@ -174,7 +175,7 @@ class PdfReportGenerator(private val context: Context) {
         alerts: List<SecurityAlertEntity> = emptyList(),
         companionCsv: CsvReportGenerator.GeneratedCsvReport? = null
     ): GeneratedPdfReport = withContext(Dispatchers.IO) {
-        val reportsDir = File(context.cacheDir, "audit_reports").apply { mkdirs() }
+        val reportsDir = File(context.cacheDir, AUDIT_REPORTS_CACHE_DIR).apply { mkdirs() }
         val nowMs = System.currentTimeMillis()
         val fileStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(nowMs))
         val safeDevId = config.deviceId.replace(Regex("[^A-Za-z0-9_-]"), "_")
@@ -929,7 +930,7 @@ class PdfReportGenerator(private val context: Context) {
         }
     }
 
-    private fun writeStandardPdf14Fallback(
+    internal fun writeStandardPdf14Fallback(
         outFile: File,
         reportTitle: String,
         periodLabel: String,
@@ -943,7 +944,8 @@ class PdfReportGenerator(private val context: Context) {
         appUsageReport: AppDataUsageManager.AppUsageReport?,
         securityHolds: List<SecurityHoldEntity>,
         alerts: List<SecurityAlertEntity>,
-        auditEvents: List<AuditEventEntity>
+        auditEvents: List<AuditEventEntity>,
+        cacheClearEvents: List<AppCacheClearEventEntity> = emptyList()
     ): Int {
         fun esc(s: String): String = s
             .replace("\\", "\\\\")
@@ -972,24 +974,40 @@ class PdfReportGenerator(private val context: Context) {
             auditEvents.take(20).forEach { ev ->
                 add("  #${ev.sequenceNumber} [${ev.eventType}] Actor=${ev.adminIdentity}: ${ev.summary.take(78)}")
             }
-        }
-
-        val streamContent = buildString {
-            append("BT\n/F1 9 Tf\n32 806 Td\n12 TL\n")
-            lines.take(62).forEach { ln ->
-                append("(${esc(ln)}) Tj T*\n")
+            if (cacheClearEvents.isNotEmpty()) {
+                add("SECTION F: Application Cache Optimization (${cacheClearEvents.size} events)")
+                cacheClearEvents.take(25).forEach { cacheEv ->
+                    val ts = if (cacheEv.completedAtMs > 0L) cacheEv.completedAtMs else cacheEv.initiatedAtMs
+                    add(
+                        "  [${formatFullTimestamp(ts)}] ${cacheEv.appDisplayName} (${cacheEv.packageName}) | " +
+                            "${cacheEv.verificationStatus} | Actor=${cacheEv.actorIdentity} | " +
+                            "Freed=${DataUsageManager.formatDecimalBytes(cacheEv.bytesFreed)}"
+                    )
+                }
             }
-            append("ET\n")
         }
-        val streamBytes = streamContent.toByteArray(Charsets.US_ASCII)
 
-        val objects = listOf(
-            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
-            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
-            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
-            "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>\nendobj\n",
-            "5 0 obj\n<< /Length ${streamBytes.size} >>\nstream\n${streamContent}endstream\nendobj\n"
-        )
+        val pageChunks = lines.chunked(60).ifEmpty { listOf(emptyList()) }
+        val pageKidsRefs = pageChunks.indices.joinToString(" ") { idx -> "${4 + idx * 2} 0 R" }
+        val objects = buildList {
+            add("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+            add("2 0 obj\n<< /Type /Pages /Kids [$pageKidsRefs] /Count ${pageChunks.size} >>\nendobj\n")
+            add("3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>\nendobj\n")
+            pageChunks.forEachIndexed { idx, pageLines ->
+                val pageObjNum = 4 + idx * 2
+                val contentObjNum = 5 + idx * 2
+                val streamContent = buildString {
+                    append("BT\n/F1 9 Tf\n32 806 Td\n12 TL\n")
+                    pageLines.forEach { ln ->
+                        append("(${esc(ln)}) Tj T*\n")
+                    }
+                    append("ET\n")
+                }
+                val streamBytes = streamContent.toByteArray(Charsets.US_ASCII)
+                add("$pageObjNum 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents $contentObjNum 0 R >>\nendobj\n")
+                add("$contentObjNum 0 obj\n<< /Length ${streamBytes.size} >>\nstream\n${streamContent}endstream\nendobj\n")
+            }
+        }
 
         FileOutputStream(outFile).use { fos ->
             val header = "%PDF-1.4\n".toByteArray(Charsets.US_ASCII)
@@ -1013,7 +1031,7 @@ class PdfReportGenerator(private val context: Context) {
             }
             fos.write(xref.toByteArray(Charsets.US_ASCII))
         }
-        return 1
+        return pageChunks.size
     }
 
     private fun renderFallbackSummaryBitmap(
@@ -1089,6 +1107,8 @@ class PdfReportGenerator(private val context: Context) {
     private fun onOff(enabled: Boolean): String = if (enabled) "ON" else "OFF"
 
     companion object {
+        const val AUDIT_REPORTS_CACHE_DIR = "audit_reports"
+
         fun formatFullTimestamp(ms: Long): String {
             if (ms <= 0L) return "Not Recorded"
             return SimpleDateFormat("dd MMM yyyy HH:mm:ss Z", Locale.US).format(Date(ms))
